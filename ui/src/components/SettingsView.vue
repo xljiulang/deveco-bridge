@@ -1,0 +1,64 @@
+<script setup lang="ts">
+import { CheckCircle2, Power, Save, ScrollText, Server } from "@lucide/vue";
+import type { DesktopApp } from "../composables/useDesktopApp";
+
+defineProps<{ app: DesktopApp }>();
+</script>
+
+<template>
+  <section class="page">
+    <header class="page-head">
+      <div><p class="eyebrow">SETTINGS</p><h1>设置</h1></div>
+      <div class="head-actions">
+        <span v-if="app.settingsDirty" class="badge warn">未保存</span>
+        <button :class="app.settingsDirty ? 'primary' : 'secondary'" :disabled="app.busy || !app.settingsDirty" @click="app.save">
+          <Save v-if="app.settingsDirty" :size="15" /><CheckCircle2 v-else :size="15" />
+          {{ app.busy ? "保存中…" : app.settingsDirty ? "保存" : "已保存" }}
+        </button>
+      </div>
+    </header>
+
+    <div class="settings-stack">
+      <article class="card settings-card">
+        <div class="settings-copy">
+          <span class="card-label">连接</span>
+          <h2><Server :size="16" />本机网关端口</h2>
+          <p>OpenAI 兼容端点只监听 127.0.0.1，修改后网关会立即重新绑定。</p>
+        </div>
+        <div class="settings-field">
+          <label>监听端口</label>
+          <input v-model.number="app.settingsDraft.localPort" type="number" min="1" max="65535" />
+          <small>默认使用 11234，避免与 CNB Bridge 的 11233 冲突。</small>
+        </div>
+      </article>
+
+      <article class="card settings-card">
+        <div class="settings-copy">
+          <span class="card-label">日志</span>
+          <h2><ScrollText :size="16" />HTTP Trace</h2>
+          <p>控制请求日志写入范围。Authorization、Cookie 和 API Key 始终脱敏。</p>
+        </div>
+        <div class="settings-field narrow">
+          <label>记录策略</label>
+          <select v-model="app.settingsDraft.httpLogFilter">
+            <option value="abnormal">仅异常</option>
+            <option value="all">所有请求</option>
+          </select>
+          <small>错误、断流和客户端中断在两种策略下都会保留。</small>
+        </div>
+      </article>
+
+      <article class="card settings-card">
+        <div class="settings-copy">
+          <span class="card-label">桌面</span>
+          <h2><Power :size="16" />启动行为</h2>
+          <p>控制应用是否随 Windows 登录自动启动。</p>
+        </div>
+        <label class="switch-row">
+          <input v-model="app.settingsDraft.launchAtLogin" type="checkbox" />
+          <span><strong>登录 Windows 时自动启动</strong><small>自动启动后在托盘保持隐藏。</small></span>
+        </label>
+      </article>
+    </div>
+  </section>
+</template>

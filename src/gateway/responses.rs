@@ -54,7 +54,9 @@ pub(super) async fn handle_responses(
     chat["stream"] = Value::Bool(true);
     let session = optional_header(&headers, "x-deveco-session")
         .or_else(|| optional_header(&headers, "x-session-affinity"));
-    let upstream = state.send_chat(&chat, session.as_deref()).await?;
+    let upstream = state
+        .send_chat(&chat, session.as_deref(), "responses")
+        .await?;
     if downstream_stream {
         Ok(responses_stream(upstream, model, shape))
     } else {
@@ -74,6 +76,7 @@ struct StreamState {
     saw_done: bool,
     done: bool,
     bytes_received: usize,
+    trace: Option<super::upstream::TraceCollector>,
 }
 
 fn responses_stream(
@@ -81,7 +84,7 @@ fn responses_stream(
     model: String,
     shape: openai_compat::responses::ToolShape,
 ) -> Response<Body> {
-    let (response, _) = upstream.into_inner();
+    let (response, _, trace) = upstream.into_inner();
     let response_id = format!(
         "resp_{}_{}",
         chrono::Utc::now().timestamp_millis(),
@@ -96,6 +99,7 @@ fn responses_stream(
         saw_done: false,
         done: false,
         bytes_received: 0,
+        trace,
     };
     let stream = futures_util::stream::unfold(state, |mut state| async move {
         loop {
@@ -107,8 +111,14 @@ fn responses_stream(
             }
             match state.source.next().await {
                 Some(Ok(chunk)) => {
+                    if let Some(trace) = state.trace.as_mut() {
+                        trace.append(&chunk);
+                    }
                     state.bytes_received = state.bytes_received.saturating_add(chunk.len());
                     if state.bytes_received > MAX_STREAM_BYTES {
+                        if let Some(trace) = state.trace.as_mut() {
+                            trace.finish("failed");
+                        }
                         for item in state
                             .translator
                             .fail("upstream_server_error", "upstream stream exceeds 64 MiB")
@@ -133,6 +143,9 @@ fn responses_stream(
                         let payload = payload.trim();
                         if payload == "[DONE]" {
                             state.saw_done = true;
+                            if let Some(trace) = state.trace.as_mut() {
+                                trace.finish("completed");
+                            }
                             for item in state.translator.finish() {
                                 state.pending.push_back(Ok(item));
                             }
@@ -146,6 +159,9 @@ fn responses_stream(
                                 }
                             }
                             Err(error) => {
+                                if let Some(trace) = state.trace.as_mut() {
+                                    trace.finish("failed");
+                                }
                                 for item in state.translator.fail(
                                     "upstream_server_error",
                                     format!("invalid upstream SSE JSON: {error}"),
@@ -162,6 +178,9 @@ fn responses_stream(
                     }
                 }
                 Some(Err(error)) => {
+                    if let Some(trace) = state.trace.as_mut() {
+                        trace.finish("stream_error");
+                    }
                     let items = if state.saw_done {
                         state.translator.finish()
                     } else {
@@ -175,6 +194,13 @@ fn responses_stream(
                     state.done = true;
                 }
                 None => {
+                    if let Some(trace) = state.trace.as_mut() {
+                        trace.finish(if state.saw_done {
+                            "completed"
+                        } else {
+                            "incomplete"
+                        });
+                    }
                     let items = if state.saw_done {
                         state.translator.finish()
                     } else {

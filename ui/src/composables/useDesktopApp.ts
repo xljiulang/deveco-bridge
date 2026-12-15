@@ -1,0 +1,392 @@
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from "vue";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import {
+  activateAccount,
+  getLogs,
+  getSnapshot,
+  listHttpTraces,
+  logout,
+  openExternal,
+  openHttpTrace,
+  openLogsFolder,
+  refreshModels,
+  refreshQuota,
+  removeAccount,
+  saveSettings,
+  startGateway,
+  startLogin,
+  stopGateway,
+} from "../api";
+import { formatError } from "../format";
+import type {
+  AppSnapshot,
+  HttpTraceSummary,
+  LogEntry,
+  Settings,
+} from "../types";
+
+export type Tab = "connect" | "settings" | "logs" | "about";
+export type LogMode = "runtime" | "http";
+
+export function useDesktopApp() {
+  const snapshot = ref<AppSnapshot | null>(null);
+  const tab = ref<Tab>("connect");
+  const logMode = ref<LogMode>("runtime");
+  const busy = ref(false);
+  const error = ref<string | null>(null);
+  const notice = ref<string | null>(null);
+  const logs = ref<LogEntry[]>([]);
+  const httpTraces = ref<HttpTraceSummary[]>([]);
+  const copiedKey = ref<string | null>(null);
+  const accountBusy = ref<string | null>(null);
+  const pendingRemoval = ref<{ userName: string; displayName: string } | null>(
+    null,
+  );
+  const settingsDraft = reactive<Settings>({
+    localPort: 11234,
+    httpLogFilter: "abnormal",
+    launchAtLogin: false,
+  });
+  let unlisten: UnlistenFn | undefined;
+  let noticeTimer: number | undefined;
+  let copiedTimer: number | undefined;
+  let logTimer: number | undefined;
+
+  const accountConnected = computed(
+    () => snapshot.value?.account.state === "connected",
+  );
+  const gatewayListening = computed(
+    () => snapshot.value?.gateway.listening ?? false,
+  );
+  const ready = computed(
+    () => accountConnected.value && gatewayListening.value,
+  );
+  const baseUrl = computed(
+    () =>
+      snapshot.value?.gateway.baseUrl ??
+      `http://127.0.0.1:${snapshot.value?.settings.localPort ?? 11234}/v1`,
+  );
+  const accounts = computed(() => snapshot.value?.accounts ?? []);
+  const models = computed(() => snapshot.value?.models ?? []);
+  const quotaBucket = computed(
+    () =>
+      snapshot.value?.quota?.hourly ??
+      snapshot.value?.quota?.weekly ??
+      snapshot.value?.quota?.monthly ??
+      null,
+  );
+  const settingsDirty = computed(() => {
+    const saved = snapshot.value?.settings;
+    if (!saved) return false;
+    return (
+      saved.localPort !== Number(settingsDraft.localPort) ||
+      saved.httpLogFilter !== settingsDraft.httpLogFilter ||
+      saved.launchAtLogin !== settingsDraft.launchAtLogin
+    );
+  });
+  const statusLabel = computed(() => {
+    const account = snapshot.value?.account.state;
+    if (snapshot.value?.loginInProgress || account === "signingIn") {
+      return "等待浏览器授权";
+    }
+    if (account === "expired") return "登录已过期";
+    if (account === "failed") return "登录失败";
+    if (account !== "connected") return "未登录";
+    if (snapshot.value?.gateway.error) return "网关异常";
+    return gatewayListening.value ? "在线" : "网关已停止";
+  });
+  const pipelineSteps = computed(() => {
+    const accountDone = accountConnected.value;
+    const modelsDone = accountDone && models.value.length > 0;
+    return [
+      {
+        label: "华为账号",
+        detail: snapshot.value?.account.displayName || "等待浏览器登录",
+        tone: accountDone
+          ? "done"
+          : snapshot.value?.account.state === "failed"
+            ? "error"
+            : "current",
+      },
+      {
+        label: "模型目录",
+        detail: modelsDone
+          ? `${models.value.length} 个可用模型`
+          : "按需刷新",
+        tone: modelsDone
+          ? "done"
+          : accountDone
+            ? "current"
+            : "pending",
+      },
+      {
+        label: "本地网关",
+        detail: gatewayListening.value
+          ? `127.0.0.1:${snapshot.value?.gateway.port}`
+          : "未监听",
+        tone: gatewayListening.value
+          ? "done"
+          : snapshot.value?.gateway.error
+            ? "error"
+            : "pending",
+      },
+    ] as const;
+  });
+
+  function applySettingsDraft(settings: Settings) {
+    settingsDraft.localPort = settings.localPort;
+    settingsDraft.httpLogFilter = settings.httpLogFilter;
+    settingsDraft.launchAtLogin = settings.launchAtLogin;
+  }
+
+  async function refresh() {
+    try {
+      const next = await getSnapshot();
+      snapshot.value = next;
+      if (!settingsDirty.value) applySettingsDraft(next.settings);
+      if (next.account.error) error.value = next.account.error;
+      if (next.gateway.error) error.value = next.gateway.error;
+    } catch (cause) {
+      error.value = formatError(cause);
+    }
+  }
+
+  function showNotice(message: string) {
+    notice.value = message;
+    if (noticeTimer) window.clearTimeout(noticeTimer);
+    noticeTimer = window.setTimeout(() => {
+      notice.value = null;
+      noticeTimer = undefined;
+    }, 3000);
+  }
+
+  async function run(action: () => Promise<unknown>, success?: string) {
+    if (busy.value) return;
+    busy.value = true;
+    error.value = null;
+    try {
+      await action();
+      await refresh();
+      if (success) showNotice(success);
+    } catch (cause) {
+      error.value = formatError(cause);
+      await refresh();
+    } finally {
+      busy.value = false;
+    }
+  }
+
+  async function login() {
+    await run(
+      () => startLogin(),
+      "已打开系统浏览器，请完成华为账号登录",
+    );
+  }
+
+  async function switchAccount(userName: string) {
+    if (busy.value || accountBusy.value) return;
+    accountBusy.value = userName;
+    try {
+      await run(() => activateAccount(userName), "账号已切换");
+    } finally {
+      accountBusy.value = null;
+    }
+  }
+
+  async function signOut() {
+    await run(() => logout(), "已退出当前账号");
+  }
+
+  function requestRemoveAccount(userName: string) {
+    const account = accounts.value.find((item) => item.userName === userName);
+    pendingRemoval.value = {
+      userName,
+      displayName: account?.displayName || userName,
+    };
+  }
+
+  function cancelRemoveAccount() {
+    pendingRemoval.value = null;
+  }
+
+  async function confirmRemoveAccount() {
+    const pending = pendingRemoval.value;
+    if (!pending) return;
+    pendingRemoval.value = null;
+    await run(() => removeAccount(pending.userName), "账号已从本机移除");
+  }
+
+  async function toggleGateway() {
+    await run(
+      () => (gatewayListening.value ? stopGateway() : startGateway()),
+      gatewayListening.value ? "本地网关已停止" : "本地网关已启动",
+    );
+  }
+
+  async function updateModels() {
+    await run(() => refreshModels(), "模型目录已刷新");
+  }
+
+  async function updateQuota() {
+    await run(() => refreshQuota(), "共享额度已刷新");
+  }
+
+  async function save() {
+    const port = Number(settingsDraft.localPort);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      error.value = "监听端口必须在 1 到 65535 之间";
+      return;
+    }
+    await run(async () => {
+      snapshot.value = await saveSettings({
+        ...settingsDraft,
+        localPort: port,
+      });
+      applySettingsDraft(snapshot.value.settings);
+    }, "设置已保存");
+  }
+
+  async function copyValue(key: string, value: string) {
+    try {
+      await navigator.clipboard.writeText(value);
+      copiedKey.value = key;
+      if (copiedTimer) window.clearTimeout(copiedTimer);
+      copiedTimer = window.setTimeout(() => {
+        copiedKey.value = null;
+        copiedTimer = undefined;
+      }, 2200);
+    } catch (cause) {
+      error.value = formatError(cause);
+    }
+  }
+
+  async function loadLogs() {
+    try {
+      logs.value = await getLogs();
+    } catch (cause) {
+      error.value = formatError(cause);
+    }
+  }
+
+  async function loadHttpTraces() {
+    try {
+      httpTraces.value = await listHttpTraces();
+    } catch (cause) {
+      error.value = formatError(cause);
+    }
+  }
+
+  async function openLogs() {
+    tab.value = "logs";
+    await Promise.all([loadLogs(), loadHttpTraces()]);
+  }
+
+  async function openTrace(id: string) {
+    try {
+      await openHttpTrace(id);
+    } catch (cause) {
+      error.value = formatError(cause);
+    }
+  }
+
+  async function showLogsFolder() {
+    try {
+      await openLogsFolder();
+    } catch (cause) {
+      error.value = formatError(cause);
+    }
+  }
+
+  async function openUrl(url: string) {
+    try {
+      await openExternal(url);
+    } catch (cause) {
+      error.value = formatError(cause);
+    }
+  }
+
+  function openConnect() {
+    tab.value = "connect";
+  }
+
+  function openSettings() {
+    tab.value = "settings";
+  }
+
+  function openAbout() {
+    tab.value = "about";
+  }
+
+  onMounted(async () => {
+    await refresh();
+    await Promise.all([loadLogs(), loadHttpTraces()]);
+    unlisten = await listen("deveco-bridge://snapshot", () => {
+      void refresh();
+      if (tab.value === "logs") {
+        void loadLogs();
+        void loadHttpTraces();
+      }
+    });
+    logTimer = window.setInterval(() => {
+      if (document.visibilityState === "visible" && tab.value === "logs") {
+        if (logMode.value === "runtime") void loadLogs();
+        else void loadHttpTraces();
+      }
+    }, 30_000);
+  });
+
+  onBeforeUnmount(() => {
+    unlisten?.();
+    if (noticeTimer) window.clearTimeout(noticeTimer);
+    if (copiedTimer) window.clearTimeout(copiedTimer);
+    if (logTimer) window.clearInterval(logTimer);
+  });
+
+  return reactive({
+    snapshot,
+    tab,
+    logMode,
+    busy,
+    accountBusy,
+    error,
+    notice,
+    logs,
+    httpTraces,
+    copiedKey,
+    pendingRemoval,
+    settingsDraft,
+    settingsDirty,
+    accountConnected,
+    gatewayListening,
+    ready,
+    baseUrl,
+    accounts,
+    models,
+    quotaBucket,
+    statusLabel,
+    pipelineSteps,
+    login,
+    switchAccount,
+    signOut,
+    requestRemoveAccount,
+    cancelRemoveAccount,
+    confirmRemoveAccount,
+    toggleGateway,
+    updateModels,
+    updateQuota,
+    save,
+    copyValue,
+    loadLogs,
+    loadHttpTraces,
+    openLogs,
+    openTrace,
+    showLogsFolder,
+    openUrl,
+    openConnect,
+    openSettings,
+    openAbout,
+    refresh,
+  });
+}
+
+export type DesktopApp = ReturnType<typeof useDesktopApp>;

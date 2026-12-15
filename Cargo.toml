@@ -6,12 +6,15 @@ description = "Local OpenAI-compatible desktop gateway for Huawei DevEco MaaS"
 license = "MIT"
 publish = false
 
+[workspace]
+members = ["src-tauri"]
+resolver = "2"
+
 [lib]
 name = "deveco_bridge"
 path = "src/lib.rs"
 
 [dependencies]
-anyhow = "1.0"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 base64 = "0.22"
 bytes = "1.10"

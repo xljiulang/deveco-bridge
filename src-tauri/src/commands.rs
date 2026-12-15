@@ -1,0 +1,343 @@
+use crate::state::{AppSnapshot, DesktopState};
+use crate::tray;
+use deveco_bridge::account::{AccountError, AccountStatus};
+use deveco_bridge::deveco_api::{LoginCallback, LoginSession};
+use deveco_bridge::http_trace::{HttpTraceStore, HttpTraceSummary};
+use deveco_bridge::logging::LogEntry;
+use deveco_bridge::settings::Settings;
+use serde::Serialize;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use tauri::{AppHandle, Emitter, Manager, State};
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandError {
+    pub code: String,
+    pub message: String,
+}
+
+impl CommandError {
+    fn new(code: &str, message: impl Into<String>) -> Self {
+        Self {
+            code: code.to_string(),
+            message: message.into(),
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn get_snapshot(
+    state: State<'_, Arc<DesktopState>>,
+) -> Result<AppSnapshot, CommandError> {
+    Ok(state.snapshot().await)
+}
+
+#[tauri::command]
+pub async fn save_settings(
+    app: AppHandle,
+    state: State<'_, Arc<DesktopState>>,
+    settings: Settings,
+) -> Result<AppSnapshot, CommandError> {
+    settings
+        .validate()
+        .map_err(|message| CommandError::new("invalid_settings", message))?;
+    let previous = state.settings.load().unwrap_or_default();
+    if previous.local_port != settings.local_port && state.gateway.lock().await.is_some() {
+        state
+            .start_gateway(settings.local_port)
+            .await
+            .map_err(|error| CommandError::new("gateway_rebind_failed", error))?;
+    }
+    if let Err(message) = state.settings.save(&settings) {
+        if previous.local_port != settings.local_port {
+            let _ = state.start_gateway(previous.local_port).await;
+        }
+        return Err(CommandError::new("settings_save_failed", message));
+    }
+    if let Some(gateway) = state.gateway.lock().await.clone() {
+        gateway.set_trace_policy(settings.http_log_filter);
+    }
+    use tauri_plugin_autostart::ManagerExt;
+    if settings.launch_at_login {
+        app.autolaunch()
+            .enable()
+            .map_err(|error| CommandError::new("autostart_failed", error.to_string()))?;
+    } else {
+        let _ = app.autolaunch().disable();
+    }
+    Ok(state.snapshot().await)
+}
+
+#[tauri::command]
+pub async fn start_login(
+    app: AppHandle,
+    state: State<'_, Arc<DesktopState>>,
+) -> Result<AccountStatus, CommandError> {
+    if state.login_in_progress.swap(true, Ordering::SeqCst) {
+        return Err(CommandError::new(
+            "login_in_progress",
+            "已有华为账号登录正在进行",
+        ));
+    }
+    let session = LoginSession::bind(state.client.base_url())
+        .await
+        .map_err(|error| {
+            state.login_in_progress.store(false, Ordering::SeqCst);
+            CommandError::new("login_start_failed", error.to_string())
+        })?;
+    let url = session.login_url();
+    tauri_plugin_opener::open_url(&url, None::<&str>).map_err(|error| {
+        state.login_in_progress.store(false, Ordering::SeqCst);
+        CommandError::new("browser_open_failed", error.to_string())
+    })?;
+    let state_for_task = Arc::clone(state.inner());
+    tauri::async_runtime::spawn(async move {
+        let result = complete_login(session, &state_for_task).await;
+        state_for_task
+            .login_in_progress
+            .store(false, Ordering::SeqCst);
+        if let Err(error) = result {
+            state_for_task
+                .logger
+                .log("error", format!("华为登录失败: {error}"));
+        }
+        let _ = app.emit("deveco-bridge://snapshot", ());
+    });
+    Ok(AccountStatus {
+        state: deveco_bridge::account::AccountState::SigningIn,
+        ..AccountStatus::default()
+    })
+}
+
+async fn complete_login(session: LoginSession, state: &DesktopState) -> Result<(), String> {
+    let LoginCallback { temp_token, .. } = session
+        .wait_for_callback()
+        .await
+        .map_err(|error| error.to_string())?;
+    let login = state
+        .client
+        .login_from_temp_token(&temp_token)
+        .await
+        .map_err(|error| error.to_string())?;
+    state
+        .account
+        .complete_login(login)
+        .map_err(|error| error.to_string())?;
+    refresh_account_data(state).await;
+    Ok(())
+}
+
+pub(crate) async fn refresh_account_data(state: &DesktopState) {
+    if state.account.status().state != deveco_bridge::account::AccountState::Connected {
+        return;
+    }
+    let token = match valid_token(state).await {
+        Ok(token) => token,
+        Err(error) => {
+            state
+                .logger
+                .log("warn", format!("读取访问 Token 失败: {error}"));
+            return;
+        }
+    };
+    let local_version = state.catalog.read().await.version;
+    match state
+        .client
+        .fetch_models_or_cache(
+            &token,
+            local_version,
+            &deveco_bridge::paths::model_cache_path(),
+        )
+        .await
+    {
+        Ok(catalog) => {
+            *state.catalog.write().await = catalog.clone();
+            if let Some(gateway) = state.gateway.lock().await.clone() {
+                gateway.update_catalog(catalog).await;
+            }
+        }
+        Err(error) => state
+            .logger
+            .log("warn", format!("刷新模型目录失败: {error}")),
+    }
+    match state.client.fetch_quota(&token).await {
+        Ok(quota) => *state.quota.write().await = Some(quota),
+        Err(error) => state.logger.log("warn", format!("刷新额度失败: {error}")),
+    }
+}
+
+async fn valid_token(state: &DesktopState) -> Result<String, String> {
+    let client = state.client.clone();
+    state
+        .account
+        .ensure_access_token(chrono::Utc::now().timestamp_millis(), |jwt| async move {
+            client
+                .refresh(&jwt)
+                .await
+                .map_err(|error| AccountError::Refresh(error.to_string()))
+        })
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub async fn logout(
+    app: AppHandle,
+    state: State<'_, Arc<DesktopState>>,
+) -> Result<AccountStatus, CommandError> {
+    let status = state
+        .account
+        .logout()
+        .map_err(|error| CommandError::new("logout_failed", error.to_string()))?;
+    *state.quota.write().await = None;
+    let _ = app.emit("deveco-bridge://snapshot", ());
+    Ok(status)
+}
+
+#[tauri::command]
+pub async fn activate_account(
+    app: AppHandle,
+    state: State<'_, Arc<DesktopState>>,
+    user_name: String,
+) -> Result<AccountStatus, CommandError> {
+    let status = state
+        .account
+        .activate_account(&user_name)
+        .map_err(|error| CommandError::new("account_switch_failed", error.to_string()))?;
+    refresh_account_data(&state).await;
+    let _ = app.emit("deveco-bridge://snapshot", ());
+    Ok(status)
+}
+
+#[tauri::command]
+pub async fn remove_account(
+    app: AppHandle,
+    state: State<'_, Arc<DesktopState>>,
+    user_name: String,
+) -> Result<(), CommandError> {
+    state
+        .account
+        .remove_account(&user_name)
+        .map_err(|error| CommandError::new("account_remove_failed", error.to_string()))?;
+    let _ = app.emit("deveco-bridge://snapshot", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn start_gateway(
+    app: AppHandle,
+    state: State<'_, Arc<DesktopState>>,
+) -> Result<AppSnapshot, CommandError> {
+    let port = state.settings.load().unwrap_or_default().local_port;
+    state
+        .start_gateway(port)
+        .await
+        .map_err(|error| CommandError::new("gateway_start_failed", error))?;
+    let _ = app.emit("deveco-bridge://snapshot", ());
+    Ok(state.snapshot().await)
+}
+
+#[tauri::command]
+pub async fn stop_gateway(
+    app: AppHandle,
+    state: State<'_, Arc<DesktopState>>,
+) -> Result<AppSnapshot, CommandError> {
+    state.stop_gateway().await;
+    let _ = app.emit("deveco-bridge://snapshot", ());
+    Ok(state.snapshot().await)
+}
+
+#[tauri::command]
+pub async fn refresh_models(
+    app: AppHandle,
+    state: State<'_, Arc<DesktopState>>,
+) -> Result<AppSnapshot, CommandError> {
+    refresh_account_data(&state).await;
+    let _ = app.emit("deveco-bridge://snapshot", ());
+    Ok(state.snapshot().await)
+}
+
+#[tauri::command]
+pub async fn refresh_quota(
+    app: AppHandle,
+    state: State<'_, Arc<DesktopState>>,
+) -> Result<AppSnapshot, CommandError> {
+    let token = valid_token(&state)
+        .await
+        .map_err(|error| CommandError::new("account_required", error))?;
+    let quota = state
+        .client
+        .fetch_quota(&token)
+        .await
+        .map_err(|error| CommandError::new("quota_failed", error.to_string()))?;
+    *state.quota.write().await = Some(quota);
+    let _ = app.emit("deveco-bridge://snapshot", ());
+    Ok(state.snapshot().await)
+}
+
+#[tauri::command]
+pub fn open_external(url: String) -> Result<(), CommandError> {
+    let valid = url::Url::parse(&url).is_ok_and(|parsed| {
+        matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some()
+    });
+    if !valid {
+        return Err(CommandError::new(
+            "invalid_external_url",
+            "只允许打开 HTTP/HTTPS 链接",
+        ));
+    }
+    tauri_plugin_opener::open_url(&url, None::<&str>)
+        .map_err(|error| CommandError::new("open_external_failed", error.to_string()))
+}
+
+#[tauri::command]
+pub fn open_logs_folder() -> Result<(), CommandError> {
+    let directory = deveco_bridge::paths::logs_dir();
+    std::fs::create_dir_all(&directory)
+        .map_err(|error| CommandError::new("logs_dir_failed", error.to_string()))?;
+    tauri_plugin_opener::open_path(directory, None::<&str>)
+        .map_err(|error| CommandError::new("open_logs_failed", error.to_string()))
+}
+
+#[tauri::command]
+pub fn open_http_trace(id: String) -> Result<(), CommandError> {
+    let store = HttpTraceStore::new(deveco_bridge::paths::logs_dir().join("http-trace"));
+    let paths = store
+        .record_paths(&id)
+        .map_err(|error| CommandError::new("invalid_http_trace", error))?;
+    if !paths.request.exists() && !paths.response.exists() {
+        return Err(CommandError::new(
+            "http_trace_not_found",
+            "HTTP Trace 不存在",
+        ));
+    }
+    let root = store.root().to_path_buf();
+    std::fs::create_dir_all(&root)
+        .map_err(|error| CommandError::new("http_trace_dir_failed", error.to_string()))?;
+    tauri_plugin_opener::open_path(root, None::<&str>)
+        .map_err(|error| CommandError::new("open_http_trace_failed", error.to_string()))
+}
+
+#[tauri::command]
+pub fn get_logs(state: State<'_, Arc<DesktopState>>, limit: Option<usize>) -> Vec<LogEntry> {
+    state.logger.recent(limit.unwrap_or(200))
+}
+
+#[tauri::command]
+pub fn list_http_traces(limit: Option<usize>) -> Result<Vec<HttpTraceSummary>, CommandError> {
+    let store = HttpTraceStore::new(deveco_bridge::paths::logs_dir().join("http-trace"));
+    store
+        .list(limit.unwrap_or(100))
+        .map_err(|error| CommandError::new("http_traces_load_failed", error))
+}
+
+pub fn exit_with_shutdown(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        if let Some(state) = app.try_state::<Arc<DesktopState>>() {
+            let _ =
+                tokio::time::timeout(std::time::Duration::from_secs(5), state.stop_gateway()).await;
+        }
+        tray::exit_now(&app);
+    });
+}

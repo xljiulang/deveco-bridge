@@ -1,7 +1,9 @@
 use deveco_bridge::account::{AccountManager, AccountStore, LoginResult};
 use deveco_bridge::deveco_api::{DevEcoClient, ModelCatalog};
 use deveco_bridge::gateway::{GatewayConfig, GatewayHandle};
+use deveco_bridge::http_trace::HttpTraceStore;
 use deveco_bridge::logging::Logger;
+use deveco_bridge::settings::HttpLogFilter;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use wiremock::matchers::{body_partial_json, header, header_exists, method, path};
@@ -363,5 +365,79 @@ async fn rejected_token_is_refreshed_and_retried_once() {
         "header.payload.signature"
     );
     assert_eq!(refresh_request.headers.get("refresh").unwrap(), "true");
+    gateway.stop().await;
+}
+
+#[tokio::test]
+async fn trace_all_policy_records_redacted_gateway_exchange() {
+    let upstream = MockServer::start().await;
+    let temp = tempfile::tempdir().unwrap();
+    let accounts = Arc::new(AccountManager::with_store(AccountStore::new(
+        temp.path().join("accounts.bin"),
+    )));
+    accounts
+        .complete_login(LoginResult {
+            user_id: "u-1".to_string(),
+            user_name: "alice".to_string(),
+            access_token: "upstream-secret".to_string(),
+            refresh_token: "upstream-refresh".to_string(),
+            jwt_token: "header.payload.signature".to_string(),
+            expires_at: i64::MAX,
+            is_real_name: true,
+        })
+        .unwrap();
+    Mock::given(method("POST"))
+        .and(path("/sse/codeGenie/maas/v2/chat/completions"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(sse_text().into_bytes(), "text/event-stream"),
+        )
+        .mount(&upstream)
+        .await;
+    let trace_root = temp.path().join("trace");
+    let trace_store = HttpTraceStore::new(&trace_root);
+    let gateway = GatewayHandle::start_with_trace(
+        accounts,
+        DevEcoClient::with_base_url(upstream.uri()),
+        ModelCatalog::fallback(),
+        GatewayConfig {
+            port: 0,
+            ..GatewayConfig::default()
+        },
+        Arc::new(Logger::new(20)),
+        trace_store.clone(),
+        HttpLogFilter::All,
+    )
+    .await
+    .unwrap();
+    let response = reqwest::Client::new()
+        .post(format!(
+            "http://127.0.0.1:{}/v1/chat/completions",
+            gateway.port()
+        ))
+        .bearer_auth("client-secret")
+        .header("cookie", "sid=cookie-secret")
+        .json(&json!({
+            "model": "DeepSeek-V4.1-Flash-1017",
+            "stream": false,
+            "messages": [{"role":"user","content":"Say OK"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let _ = response.bytes().await.unwrap();
+
+    let traces = trace_store.list(10).unwrap();
+    assert_eq!(traces.len(), 1);
+    let paths = trace_store.record_paths(&traces[0].id).unwrap();
+    let text = format!(
+        "{}{}",
+        std::fs::read_to_string(paths.request).unwrap(),
+        std::fs::read_to_string(paths.response).unwrap()
+    );
+    assert!(!text.contains("upstream-secret"));
+    assert!(!text.contains("client-secret"));
+    assert!(!text.contains("cookie-secret"));
+    assert!(text.contains("OK"));
     gateway.stop().await;
 }

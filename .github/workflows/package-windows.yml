@@ -1,0 +1,103 @@
+name: Package Windows Installer
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  package:
+    name: Build Windows installer
+    runs-on: windows-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install frontend dependencies
+        working-directory: ui
+        run: npm ci
+
+      - name: Test frontend
+        run: npm --prefix ui test
+
+      - name: Typecheck frontend
+        run: npm --prefix ui run typecheck
+
+      - name: Test Rust workspace
+        run: cargo test --workspace
+
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run strict clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Build frontend
+        run: npm --prefix ui run build
+
+      - name: Build release desktop client
+        run: cargo build --release -p deveco-bridge-desktop --features custom-protocol
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          choco install innosetup --no-progress -y
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path -LiteralPath $iscc -PathType Leaf)) {
+            throw "ISCC.exe was not installed: $iscc"
+          }
+          "INNO_SETUP_ISCC=$iscc" >> $env:GITHUB_ENV
+
+      - name: Compile installer
+        shell: pwsh
+        run: |
+          if (Test-Path -LiteralPath "installer\output") {
+            Remove-Item -LiteralPath "installer\output" -Recurse -Force
+          }
+          & $env:INNO_SETUP_ISCC "installer\deveco-bridge.iss"
+          if ($LASTEXITCODE -ne 0) {
+            throw "Inno Setup compilation failed with exit code $LASTEXITCODE"
+          }
+
+      - name: Verify release files
+        shell: pwsh
+        run: |
+          $exe = "target\release\deveco-bridge.exe"
+          $setup = Get-ChildItem -LiteralPath "installer\output" -Filter "*-windows-x64-setup.exe" -File
+          if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
+            throw "Missing release executable: $exe"
+          }
+          if ($setup.Count -ne 1) {
+            throw "Expected exactly one installer, found $($setup.Count)"
+          }
+          Write-Host "Release executable: $exe"
+          Write-Host "Installer: $($setup[0].FullName)"
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: deveco-bridge-v0.1.0-windows-x64-setup
+          path: installer/output/*-windows-x64-setup.exe
+          if-no-files-found: error

@@ -1,25 +1,65 @@
 use super::state::GatewayState;
 use super::GatewayError;
 use crate::deveco_api::{DevEcoApiError, CHAT_PATH};
+use crate::http_trace::{HttpTraceRecord, HttpTraceStore};
+use crate::settings::HttpLogFilter;
 use axum::body::Body;
 use axum::http::{header, HeaderValue, Response};
 use futures_util::StreamExt;
 use rand::distributions::{Alphanumeric, DistString};
 use serde_json::Value;
+use std::collections::BTreeMap;
+use std::sync::atomic::Ordering;
+use std::time::Instant;
 
 const STREAM_LIMIT: usize = 64 * 1024 * 1024;
 
 pub struct UpstreamResponse {
     response: reqwest::Response,
     requested_model: String,
+    trace: Option<TraceCollector>,
 }
 
 impl UpstreamResponse {
     pub fn passthrough(self) -> Response<Body> {
-        let stream = self
-            .response
-            .bytes_stream()
-            .map(|result| result.map_err(|error| std::io::Error::other(error.to_string())));
+        struct StreamState {
+            source: std::pin::Pin<
+                Box<dyn futures_util::Stream<Item = Result<bytes::Bytes, reqwest::Error>> + Send>,
+            >,
+            trace: Option<TraceCollector>,
+            done: bool,
+        }
+        let state = StreamState {
+            source: Box::pin(self.response.bytes_stream()),
+            trace: self.trace,
+            done: false,
+        };
+        let stream = futures_util::stream::unfold(state, |mut state| async move {
+            if state.done {
+                return None;
+            }
+            match state.source.next().await {
+                Some(Ok(chunk)) => {
+                    if let Some(trace) = state.trace.as_mut() {
+                        trace.append(&chunk);
+                    }
+                    Some((Ok(chunk), state))
+                }
+                Some(Err(error)) => {
+                    if let Some(mut trace) = state.trace.take() {
+                        trace.finish("stream_error");
+                    }
+                    state.done = true;
+                    Some((Err(std::io::Error::other(error.to_string())), state))
+                }
+                None => {
+                    if let Some(mut trace) = state.trace.take() {
+                        trace.finish("completed");
+                    }
+                    None
+                }
+            }
+        });
         let mut response = Response::new(Body::from_stream(stream));
         response.headers_mut().insert(
             header::CONTENT_TYPE,
@@ -31,8 +71,8 @@ impl UpstreamResponse {
         response
     }
 
-    pub fn into_inner(self) -> (reqwest::Response, String) {
-        (self.response, self.requested_model)
+    pub fn into_inner(self) -> (reqwest::Response, String, Option<TraceCollector>) {
+        (self.response, self.requested_model, self.trace)
     }
 }
 
@@ -41,6 +81,7 @@ impl GatewayState {
         &self,
         request: &Value,
         session: Option<&str>,
+        protocol: &str,
     ) -> Result<UpstreamResponse, GatewayError> {
         let mut token = self.ensure_token().await?;
         let model = request
@@ -48,6 +89,7 @@ impl GatewayState {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string();
+        let request_body = serde_json::to_vec(request).unwrap_or_default();
         for attempt in 0..2 {
             let response = self.send_chat_once(&token, request, session).await?;
             let status = response.status();
@@ -62,9 +104,16 @@ impl GatewayState {
                     .to_ascii_lowercase()
                     .starts_with("text/event-stream")
             {
+                let trace = self.trace_collector(
+                    protocol,
+                    status.as_u16(),
+                    &request_body,
+                    response.headers(),
+                );
                 return Ok(UpstreamResponse {
                     response,
                     requested_model: model,
+                    trace: Some(trace),
                 });
             }
             let status_code = status.as_u16();
@@ -76,6 +125,7 @@ impl GatewayState {
                 token = self.force_refresh_token().await?;
                 continue;
             }
+            self.record_failed_trace(protocol, &request_body, status_code, &content_type, &body);
             if matches!(error, DevEcoApiError::Remote { status: 200, .. }) {
                 self.logger.log(
                     "warn",
@@ -122,11 +172,10 @@ impl GatewayState {
         if let Some(session) = session {
             builder = builder.header("Session-Id", session);
         }
-        let response = builder
+        builder
             .send()
             .await
-            .map_err(|error| GatewayError::Api(DevEcoApiError::Network(error.to_string())))?;
-        Ok(response)
+            .map_err(|error| GatewayError::Api(DevEcoApiError::Network(error.to_string())))
     }
 
     pub(super) async fn aggregate(
@@ -134,27 +183,98 @@ impl GatewayState {
         upstream: UpstreamResponse,
         requested_model: &str,
     ) -> Result<Value, GatewayError> {
-        let (response, _) = upstream.into_inner();
-        let work = aggregate_response(response, requested_model.to_string());
+        let (response, _, trace) = upstream.into_inner();
+        let work = aggregate_response(response, requested_model.to_string(), trace);
         tokio::time::timeout(self.non_stream_timeout, work)
             .await
             .map_err(|_| GatewayError::Api(DevEcoApiError::Network("聚合响应超时".to_string())))?
+    }
+
+    fn trace_collector(
+        &self,
+        protocol: &str,
+        status: u16,
+        request_body: &[u8],
+        response_headers: &reqwest::header::HeaderMap,
+    ) -> TraceCollector {
+        let request_headers = BTreeMap::from([
+            ("content-type".to_string(), "application/json".to_string()),
+            ("authorization".to_string(), "Bearer [REDACTED]".to_string()),
+        ]);
+        TraceCollector {
+            store: self.trace_store.clone(),
+            policy: self.trace_policy.load(Ordering::SeqCst) == 1,
+            record: HttpTraceRecord {
+                id: Alphanumeric.sample_string(&mut rand::thread_rng(), 24),
+                started_at: chrono::Local::now().to_rfc3339(),
+                method: "POST".to_string(),
+                path: if protocol == "responses" {
+                    "/v1/responses".to_string()
+                } else {
+                    "/v1/chat/completions".to_string()
+                },
+                protocol: protocol.to_string(),
+                stream: true,
+                elapsed_ms: 0,
+                status,
+                result: "in_progress".to_string(),
+                request_headers,
+                request_body: request_body.to_vec(),
+                response_headers: header_map_to_btree(response_headers),
+                response_body: Vec::new(),
+            },
+            started: Instant::now(),
+            recorded: false,
+        }
+    }
+
+    fn record_failed_trace(
+        &self,
+        protocol: &str,
+        request_body: &[u8],
+        status: u16,
+        content_type: &str,
+        body: &str,
+    ) {
+        let mut headers = reqwest::header::HeaderMap::new();
+        if let Ok(value) = reqwest::header::HeaderValue::from_str(content_type) {
+            headers.insert(reqwest::header::CONTENT_TYPE, value);
+        }
+        let mut trace = self.trace_collector(protocol, status, request_body, &headers);
+        trace.append(body.as_bytes());
+        trace.finish("failed");
     }
 }
 
 pub async fn aggregate_response(
     response: reqwest::Response,
     requested_model: String,
+    mut trace: Option<TraceCollector>,
 ) -> Result<Value, GatewayError> {
     let mut chunks = response.bytes_stream();
     let mut buffer = Vec::new();
     let mut total = 0usize;
     let mut accumulator = openai_compat::chat::ChatCompletionAccumulator::default();
     while let Some(chunk) = chunks.next().await {
-        let chunk =
-            chunk.map_err(|error| GatewayError::Api(DevEcoApiError::Network(error.to_string())))?;
+        let chunk = match chunk {
+            Ok(chunk) => chunk,
+            Err(error) => {
+                if let Some(trace) = trace.as_mut() {
+                    trace.finish("stream_error");
+                }
+                return Err(GatewayError::Api(DevEcoApiError::Network(
+                    error.to_string(),
+                )));
+            }
+        };
+        if let Some(trace) = trace.as_mut() {
+            trace.append(&chunk);
+        }
         total = total.saturating_add(chunk.len());
         if total > STREAM_LIMIT {
+            if let Some(trace) = trace.as_mut() {
+                trace.finish("failed");
+            }
             return Err(GatewayError::InvalidUpstream(
                 "聚合响应超过 64 MiB".to_string(),
             ));
@@ -163,10 +283,18 @@ pub async fn aggregate_response(
         let mut consumed = 0;
         while let Some(relative) = buffer[consumed..].iter().position(|byte| *byte == b'\n') {
             let end = consumed + relative + 1;
-            openai_compat::chat::process_sse_line(&mut accumulator, &buffer[consumed..end])
-                .map_err(|error| {
-                    GatewayError::InvalidUpstream(format!("{}: {}", error.code(), error.message()))
-                })?;
+            if let Err(error) =
+                openai_compat::chat::process_sse_line(&mut accumulator, &buffer[consumed..end])
+            {
+                if let Some(trace) = trace.as_mut() {
+                    trace.finish("failed");
+                }
+                return Err(GatewayError::InvalidUpstream(format!(
+                    "{}: {}",
+                    error.code(),
+                    error.message()
+                )));
+            }
             consumed = end;
             if accumulator.saw_done() {
                 break;
@@ -180,11 +308,81 @@ pub async fn aggregate_response(
         }
     }
     if !buffer.is_empty() && !accumulator.saw_done() {
-        openai_compat::chat::process_sse_line(&mut accumulator, &buffer).map_err(|error| {
-            GatewayError::InvalidUpstream(format!("{}: {}", error.code(), error.message()))
-        })?;
+        if let Err(error) = openai_compat::chat::process_sse_line(&mut accumulator, &buffer) {
+            if let Some(trace) = trace.as_mut() {
+                trace.finish("failed");
+            }
+            return Err(GatewayError::InvalidUpstream(format!(
+                "{}: {}",
+                error.code(),
+                error.message()
+            )));
+        }
     }
-    accumulator.finish(&requested_model).map_err(|error| {
-        GatewayError::InvalidUpstream(format!("{}: {}", error.code(), error.message()))
-    })
+    match accumulator.finish(&requested_model) {
+        Ok(value) => {
+            if let Some(mut trace) = trace.take() {
+                trace.finish("completed");
+            }
+            Ok(value)
+        }
+        Err(error) => {
+            if let Some(trace) = trace.as_mut() {
+                trace.finish("failed");
+            }
+            Err(GatewayError::InvalidUpstream(format!(
+                "{}: {}",
+                error.code(),
+                error.message()
+            )))
+        }
+    }
+}
+
+pub struct TraceCollector {
+    store: HttpTraceStore,
+    policy: bool,
+    record: HttpTraceRecord,
+    started: Instant,
+    recorded: bool,
+}
+
+impl TraceCollector {
+    pub(super) fn append(&mut self, bytes: &[u8]) {
+        if self.record.response_body.len().saturating_add(bytes.len()) <= STREAM_LIMIT {
+            self.record.response_body.extend_from_slice(bytes);
+        }
+    }
+
+    pub(super) fn finish(&mut self, result: &str) {
+        if self.recorded {
+            return;
+        }
+        self.recorded = true;
+        self.record.result = result.to_string();
+        self.record.elapsed_ms = self.started.elapsed().as_millis() as u64;
+        let policy = if self.policy {
+            HttpLogFilter::All
+        } else {
+            HttpLogFilter::Abnormal
+        };
+        let _ = self.store.record(&self.record, policy);
+    }
+}
+
+impl Drop for TraceCollector {
+    fn drop(&mut self) {
+        if !self.recorded {
+            self.finish("client_disconnected");
+        }
+    }
+}
+
+fn header_map_to_btree(headers: &reqwest::header::HeaderMap) -> BTreeMap<String, String> {
+    headers
+        .iter()
+        .filter_map(|(name, value)| {
+            Some((name.as_str().to_string(), value.to_str().ok()?.to_string()))
+        })
+        .collect()
 }

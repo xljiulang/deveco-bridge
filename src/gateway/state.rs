@@ -1,7 +1,9 @@
 use super::GatewayError;
 use crate::account::{AccountError, AccountManager};
 use crate::deveco_api::{DevEcoClient, ModelCatalog};
+use crate::http_trace::HttpTraceStore;
 use crate::logging::Logger;
+use std::sync::atomic::AtomicU8;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::RwLock;
@@ -12,6 +14,8 @@ pub struct GatewayState {
     pub(super) client: DevEcoClient,
     pub(super) catalog: Arc<RwLock<ModelCatalog>>,
     pub(super) logger: Arc<Logger>,
+    pub(super) trace_store: HttpTraceStore,
+    pub(super) trace_policy: Arc<AtomicU8>,
     pub(super) non_stream_timeout: Duration,
 }
 

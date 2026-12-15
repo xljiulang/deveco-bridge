@@ -143,7 +143,9 @@ async fn handle_chat_inner(
     request["stream"] = Value::Bool(true);
     let session = optional_header(&headers, "x-deveco-session")
         .or_else(|| optional_header(&headers, "x-session-affinity"));
-    let upstream = state.send_chat(&request, session.as_deref()).await?;
+    let upstream = state
+        .send_chat(&request, session.as_deref(), "chat")
+        .await?;
     if downstream_stream {
         Ok(upstream.passthrough())
     } else {

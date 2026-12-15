@@ -1,0 +1,103 @@
+import { mount } from "@vue/test-utils";
+import { describe, expect, it } from "vitest";
+import ConnectView from "./ConnectView.vue";
+
+function app(signedIn: boolean) {
+  return {
+    snapshot: {
+      account: {
+        state: signedIn ? "connected" : "signedOut",
+        displayName: signedIn ? "alice" : null,
+        userName: signedIn ? "alice" : null,
+      },
+      accounts: [],
+      gateway: {
+        listening: signedIn,
+        port: 11234,
+        baseUrl: signedIn ? "http://127.0.0.1:11234/v1" : null,
+        error: null,
+      },
+      settings: { localPort: 11234, httpLogFilter: "abnormal", launchAtLogin: false },
+      version: "0.1.0",
+      logsPath: "logs",
+      httpLogsPath: "http-traces",
+      models: signedIn
+        ? [
+            {
+              id: "DeepSeek-V4.1-Flash-1017",
+              displayName: "DeepSeek V4.1 Flash",
+              contextWindow: 131072,
+              maxOutputTokens: 8192,
+              inputModalities: ["text"],
+              supportsTools: true,
+              supportsStreaming: true,
+              supportsReasoning: true,
+            },
+          ]
+        : [],
+      quota: signedIn
+        ? {
+            hourly: {
+              enabled: true,
+              periodHours: 24,
+              total: 500000000,
+              used: 1000,
+              remaining: 499999000,
+            },
+          }
+        : null,
+      loginInProgress: false,
+    },
+    accountConnected: signedIn,
+    gatewayListening: signedIn,
+    ready: signedIn,
+    statusLabel: signedIn ? "在线" : "未登录",
+    baseUrl: "http://127.0.0.1:11234/v1",
+    models: signedIn
+      ? [
+          {
+            id: "DeepSeek-V4.1-Flash-1017",
+            displayName: "DeepSeek V4.1 Flash",
+            contextWindow: 131072,
+            inputModalities: ["text"],
+            supportsTools: true,
+            supportsStreaming: true,
+            supportsReasoning: true,
+          },
+        ]
+      : [],
+    quotaBucket: signedIn
+      ? {
+          enabled: true,
+          periodHours: 24,
+          total: 500000000,
+          used: 1000,
+          remaining: 499999000,
+        }
+      : null,
+    busy: false,
+    copiedKey: null,
+    pipelineSteps: [],
+    login: () => undefined,
+    toggleGateway: () => undefined,
+    updateQuota: () => undefined,
+    updateModels: () => undefined,
+    copyValue: () => undefined,
+  };
+}
+
+describe("ConnectView", () => {
+  it("offers independent Huawei login when signed out", () => {
+    const wrapper = mount(ConnectView, { props: { app: app(false) as never } });
+    expect(wrapper.text()).toContain("登录华为账号");
+    expect(wrapper.text()).toContain("不会读取或修改 DevEco Code");
+  });
+
+  it("shows the local endpoint, quota and model catalog when ready", () => {
+    const wrapper = mount(ConnectView, { props: { app: app(true) as never } });
+    expect(wrapper.text()).toContain("http://127.0.0.1:11234/v1");
+    expect(wrapper.text()).toContain("DeepSeek-V4.1-Flash-1017");
+    expect(wrapper.text()).toContain("今日共享额度");
+    expect(wrapper.text()).toContain("任意填写或留空");
+  });
+});
