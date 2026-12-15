@@ -1,6 +1,7 @@
 //! DevEco Bridge core library.
 
 pub mod account;
+pub mod deveco_api;
 pub mod dpapi;
 pub mod logging;
 pub mod paths;
