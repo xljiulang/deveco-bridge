@@ -105,6 +105,30 @@ async fn concurrent_expired_calls_refresh_only_once() {
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
 
+#[tokio::test]
+async fn force_refresh_replaces_rejected_unexpired_token() {
+    let temp = tempfile::tempdir().unwrap();
+    let manager = AccountManager::with_store(AccountStore::new(temp.path().join("accounts.bin")));
+    manager
+        .complete_login(login_result("alice", "rejected", i64::MAX))
+        .unwrap();
+
+    let token = manager
+        .force_refresh(1_000, |_refresh| async {
+            Ok::<_, AccountError>(RefreshResult {
+                access_token: "replacement".to_string(),
+                refresh_token: "replacement-refresh".to_string(),
+                expires_at: i64::MAX,
+                is_real_name: true,
+            })
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(token, "replacement");
+    assert_eq!(manager.status().state, AccountState::Connected);
+}
+
 #[cfg(windows)]
 #[test]
 fn dpapi_round_trips_bytes() {

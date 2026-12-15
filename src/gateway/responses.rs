@@ -1,0 +1,202 @@
+use super::router::{
+    normalize_chat_roles, optional_header, read_body, request_model, validate_model,
+};
+use super::state::GatewayState;
+use super::GatewayError;
+use axum::body::{Body, Bytes};
+use axum::http::{header, HeaderValue, Response};
+use axum::response::IntoResponse;
+use axum::Json;
+use futures_util::StreamExt;
+use openai_compat::responses::{
+    chat_to_responses, prepare_responses, ResponsesStream, TranslationOptions,
+};
+use serde_json::Value;
+use std::collections::VecDeque;
+use std::pin::Pin;
+
+const MAX_STREAM_BYTES: usize = 64 * 1024 * 1024;
+
+pub(super) async fn handle_responses(
+    state: GatewayState,
+    headers: axum::http::HeaderMap,
+    body: Body,
+) -> Result<Response<Body>, GatewayError> {
+    let bytes = read_body(body).await?;
+    let request: Value =
+        serde_json::from_slice(&bytes).map_err(|error| GatewayError::InvalidRequest {
+            code: "invalid_json",
+            message: error.to_string(),
+        })?;
+    let model = request_model(&request)?;
+    validate_model(&state, &model).await?;
+    let downstream_stream = request
+        .get("stream")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let options = {
+        let catalog = state.catalog.read().await;
+        catalog
+            .find(&model)
+            .map_or_else(TranslationOptions::default, |_model| {
+                TranslationOptions::new(false, false)
+            })
+    };
+    let prepared = prepare_responses(&request, true, options).map_err(|error| {
+        GatewayError::InvalidRequest {
+            code: "invalid_request",
+            message: format!("{}: {}", error.code(), error.message()),
+        }
+    })?;
+    let shape = prepared.shape().clone();
+    let mut chat = prepared.into_chat();
+    normalize_chat_roles(&mut chat);
+    chat["stream"] = Value::Bool(true);
+    let session = optional_header(&headers, "x-deveco-session")
+        .or_else(|| optional_header(&headers, "x-session-affinity"));
+    let upstream = state.send_chat(&chat, session.as_deref()).await?;
+    if downstream_stream {
+        Ok(responses_stream(upstream, model, shape))
+    } else {
+        let completion = state.aggregate(upstream, &model).await?;
+        let response = chat_to_responses(&completion, &model, &shape).map_err(|error| {
+            GatewayError::InvalidUpstream(format!("{}: {}", error.code(), error.message()))
+        })?;
+        Ok(Json(response).into_response())
+    }
+}
+
+struct StreamState {
+    source: Pin<Box<dyn futures_util::Stream<Item = Result<Bytes, reqwest::Error>> + Send>>,
+    translator: ResponsesStream,
+    buffer: Vec<u8>,
+    pending: VecDeque<Result<Bytes, std::io::Error>>,
+    saw_done: bool,
+    done: bool,
+    bytes_received: usize,
+}
+
+fn responses_stream(
+    upstream: super::upstream::UpstreamResponse,
+    model: String,
+    shape: openai_compat::responses::ToolShape,
+) -> Response<Body> {
+    let (response, _) = upstream.into_inner();
+    let response_id = format!(
+        "resp_{}_{}",
+        chrono::Utc::now().timestamp_millis(),
+        rand::random::<u64>()
+    );
+    let state = StreamState {
+        source: Box::pin(response.bytes_stream()),
+        translator: ResponsesStream::with_shape(response_id, model, shape)
+            .with_max_bytes(MAX_STREAM_BYTES),
+        buffer: Vec::new(),
+        pending: VecDeque::new(),
+        saw_done: false,
+        done: false,
+        bytes_received: 0,
+    };
+    let stream = futures_util::stream::unfold(state, |mut state| async move {
+        loop {
+            if let Some(item) = state.pending.pop_front() {
+                return Some((item, state));
+            }
+            if state.done {
+                return None;
+            }
+            match state.source.next().await {
+                Some(Ok(chunk)) => {
+                    state.bytes_received = state.bytes_received.saturating_add(chunk.len());
+                    if state.bytes_received > MAX_STREAM_BYTES {
+                        for item in state
+                            .translator
+                            .fail("upstream_server_error", "upstream stream exceeds 64 MiB")
+                        {
+                            state.pending.push_back(Ok(item));
+                        }
+                        state.done = true;
+                        continue;
+                    }
+                    state.buffer.extend_from_slice(&chunk);
+                    let mut consumed = 0;
+                    while let Some(relative) = state.buffer[consumed..]
+                        .iter()
+                        .position(|byte| *byte == b'\n')
+                    {
+                        let end = consumed + relative + 1;
+                        let line = String::from_utf8_lossy(&state.buffer[consumed..end]);
+                        consumed = end;
+                        let Some(payload) = line.trim().strip_prefix("data:") else {
+                            continue;
+                        };
+                        let payload = payload.trim();
+                        if payload == "[DONE]" {
+                            state.saw_done = true;
+                            for item in state.translator.finish() {
+                                state.pending.push_back(Ok(item));
+                            }
+                            state.done = true;
+                            break;
+                        }
+                        match serde_json::from_str::<Value>(payload) {
+                            Ok(chunk) => {
+                                for item in state.translator.push(&chunk) {
+                                    state.pending.push_back(Ok(item));
+                                }
+                            }
+                            Err(error) => {
+                                for item in state.translator.fail(
+                                    "upstream_server_error",
+                                    format!("invalid upstream SSE JSON: {error}"),
+                                ) {
+                                    state.pending.push_back(Ok(item));
+                                }
+                                state.done = true;
+                                break;
+                            }
+                        }
+                    }
+                    if consumed > 0 {
+                        state.buffer.drain(..consumed);
+                    }
+                }
+                Some(Err(error)) => {
+                    let items = if state.saw_done {
+                        state.translator.finish()
+                    } else {
+                        state
+                            .translator
+                            .fail("upstream_network_error", error.to_string())
+                    };
+                    for item in items {
+                        state.pending.push_back(Ok(item));
+                    }
+                    state.done = true;
+                }
+                None => {
+                    let items = if state.saw_done {
+                        state.translator.finish()
+                    } else {
+                        state
+                            .translator
+                            .fail("incomplete_stream", "upstream ended before [DONE]")
+                    };
+                    for item in items {
+                        state.pending.push_back(Ok(item));
+                    }
+                    state.done = true;
+                }
+            }
+        }
+    });
+    let mut response = Response::new(Body::from_stream(stream));
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/event-stream; charset=utf-8"),
+    );
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    response
+}

@@ -1,0 +1,367 @@
+use deveco_bridge::account::{AccountManager, AccountStore, LoginResult};
+use deveco_bridge::deveco_api::{DevEcoClient, ModelCatalog};
+use deveco_bridge::gateway::{GatewayConfig, GatewayHandle};
+use deveco_bridge::logging::Logger;
+use serde_json::{json, Value};
+use std::sync::Arc;
+use wiremock::matchers::{body_partial_json, header, header_exists, method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+fn sse_text() -> String {
+    [
+        r#"data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"DeepSeek-V4.1-Flash-1017","choices":[{"index":0,"delta":{"role":"assistant","content":"OK"},"finish_reason":null}]}"#,
+        r#"data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"DeepSeek-V4.1-Flash-1017","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}"#,
+        "data: [DONE]",
+        "",
+    ]
+    .join("\n")
+}
+
+fn sse_tool_call() -> String {
+    [
+        r#"data: {"id":"chatcmpl-tool","object":"chat.completion.chunk","created":1,"model":"DeepSeek-V4.1-Flash-1017","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"read_file","arguments":""}}]},"finish_reason":null}]}"#,
+        r#"data: {"id":"chatcmpl-tool","object":"chat.completion.chunk","created":1,"model":"DeepSeek-V4.1-Flash-1017","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"path\":\"a.txt\"}"}}]},"finish_reason":null}]}"#,
+        r#"data: {"id":"chatcmpl-tool","object":"chat.completion.chunk","created":1,"model":"DeepSeek-V4.1-Flash-1017","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}"#,
+        "data: [DONE]",
+        "",
+    ]
+    .join("\n")
+}
+
+async fn start_gateway() -> (MockServer, GatewayHandle, String) {
+    let upstream = MockServer::start().await;
+    let temp = tempfile::tempdir().unwrap();
+    let accounts = Arc::new(AccountManager::with_store(AccountStore::new(
+        temp.path().join("accounts.bin"),
+    )));
+    accounts
+        .complete_login(LoginResult {
+            user_id: "u-1".to_string(),
+            user_name: "alice".to_string(),
+            access_token: "upstream-access".to_string(),
+            refresh_token: "upstream-refresh".to_string(),
+            jwt_token: "header.payload.signature".to_string(),
+            expires_at: i64::MAX,
+            is_real_name: true,
+        })
+        .unwrap();
+    let gateway = GatewayHandle::start(
+        accounts,
+        DevEcoClient::with_base_url(upstream.uri()),
+        ModelCatalog::fallback(),
+        GatewayConfig {
+            port: 0,
+            ..GatewayConfig::default()
+        },
+        Arc::new(Logger::new(50)),
+    )
+    .await
+    .unwrap();
+    let base = format!("http://127.0.0.1:{}/v1", gateway.port());
+    (upstream, gateway, base)
+}
+
+#[tokio::test]
+async fn models_endpoint_is_public_and_lists_catalog() {
+    let (_upstream, gateway, base) = start_gateway().await;
+    let response = reqwest::get(format!("{base}/models")).await.unwrap();
+    let status = response.status();
+    let response_text = response.text().await.unwrap();
+    assert_eq!(status, 200, "gateway body: {response_text}");
+    let body: Value = serde_json::from_str(&response_text).unwrap();
+    assert_eq!(body["object"], "list");
+    assert_eq!(body["data"][0]["id"], "DeepSeek-V4.1-Flash-1017");
+    gateway.stop().await;
+}
+
+#[tokio::test]
+async fn non_stream_chat_normalizes_role_and_injects_dev_headers() {
+    let (upstream, gateway, base) = start_gateway().await;
+    Mock::given(method("POST"))
+        .and(path("/sse/codeGenie/maas/v2/chat/completions"))
+        .and(header("authorization", "Bearer upstream-access"))
+        .and(header_exists("x-deveco-task"))
+        .and(header_exists("chat-id"))
+        .and(header("lang", "en"))
+        .and(body_partial_json(json!({
+            "stream": true,
+            "model": "DeepSeek-V4.1-Flash-1017",
+            "messages": [{"role": "system", "content": "Be brief"}]
+        })))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(sse_text().into_bytes(), "text/event-stream"),
+        )
+        .expect(1)
+        .mount(&upstream)
+        .await;
+
+    let response = reqwest::Client::new()
+        .post(format!("{base}/chat/completions"))
+        .bearer_auth("arbitrary-client-key")
+        .json(&json!({
+            "model": "DeepSeek-V4.1-Flash-1017",
+            "stream": false,
+            "messages": [{"role":"developer","content":"Be brief"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    let status = response.status();
+    let response_text = response.text().await.unwrap();
+    assert_eq!(status, 200, "gateway body: {response_text}");
+    let body: Value = serde_json::from_str(&response_text).unwrap();
+    assert_eq!(body["choices"][0]["message"]["content"], "OK");
+    gateway.stop().await;
+}
+
+#[tokio::test]
+async fn streaming_chat_preserves_sse() {
+    let (upstream, gateway, base) = start_gateway().await;
+    Mock::given(method("POST"))
+        .and(path("/sse/codeGenie/maas/v2/chat/completions"))
+        .and(header("session-id", "session-1"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(sse_text().into_bytes(), "text/event-stream"),
+        )
+        .mount(&upstream)
+        .await;
+
+    let response = reqwest::Client::new()
+        .post(format!("{base}/chat/completions"))
+        .header("x-deveco-session", "session-1")
+        .json(&json!({
+            "model": "DeepSeek-V4.1-Flash-1017",
+            "stream": true,
+            "messages": [{"role":"user","content":"Say OK"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    assert!(response
+        .headers()
+        .get("content-type")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .starts_with("text/event-stream"));
+    let body = response.text().await.unwrap();
+    assert!(body.contains("\"content\":\"OK\""));
+    assert!(body.contains("[DONE]"));
+    gateway.stop().await;
+}
+
+#[tokio::test]
+async fn non_stream_aggregation_preserves_tool_calls() {
+    let (upstream, gateway, base) = start_gateway().await;
+    Mock::given(method("POST"))
+        .and(path("/sse/codeGenie/maas/v2/chat/completions"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_raw(sse_tool_call().into_bytes(), "text/event-stream"),
+        )
+        .mount(&upstream)
+        .await;
+
+    let response = reqwest::Client::new()
+        .post(format!("{base}/chat/completions"))
+        .json(&json!({
+            "model": "DeepSeek-V4.1-Flash-1017",
+            "stream": false,
+            "messages": [{"role":"user","content":"Read a.txt"}],
+            "tools": [{
+                "type":"function",
+                "function":{
+                    "name":"read_file",
+                    "parameters":{"type":"object","properties":{"path":{"type":"string"}}}
+                }
+            }]
+        }))
+        .send()
+        .await
+        .unwrap();
+    let status = response.status();
+    let response_text = response.text().await.unwrap();
+    assert_eq!(status, 200, "gateway body: {response_text}");
+    let body: Value = serde_json::from_str(&response_text).unwrap();
+    let tool = &body["choices"][0]["message"]["tool_calls"][0];
+    assert_eq!(tool["id"], "call_1");
+    assert_eq!(tool["function"]["name"], "read_file");
+    assert_eq!(tool["function"]["arguments"], "{\"path\":\"a.txt\"}");
+    gateway.stop().await;
+}
+
+#[tokio::test]
+async fn responses_endpoint_translates_to_chat_and_back() {
+    let (upstream, gateway, base) = start_gateway().await;
+    Mock::given(method("POST"))
+        .and(path("/sse/codeGenie/maas/v2/chat/completions"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(sse_text().into_bytes(), "text/event-stream"),
+        )
+        .mount(&upstream)
+        .await;
+
+    let response = reqwest::Client::new()
+        .post(format!("{base}/responses"))
+        .json(&json!({
+            "model": "DeepSeek-V4.1-Flash-1017",
+            "input": "Say OK",
+            "stream": false
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let body: Value = response.json().await.unwrap();
+    assert!(body.to_string().contains("OK"));
+    gateway.stop().await;
+}
+
+#[tokio::test]
+async fn responses_endpoint_streams_response_events() {
+    let (upstream, gateway, base) = start_gateway().await;
+    Mock::given(method("POST"))
+        .and(path("/sse/codeGenie/maas/v2/chat/completions"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(sse_text().into_bytes(), "text/event-stream"),
+        )
+        .mount(&upstream)
+        .await;
+
+    let response = reqwest::Client::new()
+        .post(format!("{base}/responses"))
+        .json(&json!({
+            "model": "DeepSeek-V4.1-Flash-1017",
+            "input": "Say OK",
+            "stream": true
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    assert!(response
+        .headers()
+        .get("content-type")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .starts_with("text/event-stream"));
+    let body = response.text().await.unwrap();
+    assert!(body.contains("response.output_text.delta"));
+    assert!(body.contains("OK"));
+    assert!(body.contains("response.completed"));
+    gateway.stop().await;
+}
+
+#[tokio::test]
+async fn foreign_browser_origin_is_rejected() {
+    let (_upstream, gateway, base) = start_gateway().await;
+    let response = reqwest::Client::new()
+        .post(format!("{base}/chat/completions"))
+        .header("origin", "https://evil.example")
+        .json(&json!({
+            "model": "DeepSeek-V4.1-Flash-1017",
+            "messages": [{"role":"user","content":"hello"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 403);
+    gateway.stop().await;
+}
+
+#[tokio::test]
+async fn rejected_token_is_refreshed_and_retried_once() {
+    let upstream = MockServer::start().await;
+    let temp = tempfile::tempdir().unwrap();
+    let accounts = Arc::new(AccountManager::with_store(AccountStore::new(
+        temp.path().join("accounts.bin"),
+    )));
+    accounts
+        .complete_login(LoginResult {
+            user_id: "u-1".to_string(),
+            user_name: "alice".to_string(),
+            access_token: "stale-token".to_string(),
+            refresh_token: "stale-refresh".to_string(),
+            jwt_token: "header.payload.signature".to_string(),
+            expires_at: i64::MAX,
+            is_real_name: true,
+        })
+        .unwrap();
+
+    Mock::given(method("GET"))
+        .and(path("/authrouter/auth/api/jwToken/check"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "status": true,
+            "userInfo": {
+                "accessToken": "fresh-token",
+                "refreshToken": "fresh-refresh",
+                "nationalCode": "CN",
+                "realName": "true"
+            }
+        })))
+        .expect(1)
+        .mount(&upstream)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/sse/codeGenie/maas/v2/chat/completions"))
+        .and(header("authorization", "Bearer stale-token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "errorCode": 4016,
+            "errorMsg": "invalid accessToken."
+        })))
+        .expect(1)
+        .mount(&upstream)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/sse/codeGenie/maas/v2/chat/completions"))
+        .and(header("authorization", "Bearer fresh-token"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(sse_text().into_bytes(), "text/event-stream"),
+        )
+        .expect(1)
+        .mount(&upstream)
+        .await;
+    let gateway = GatewayHandle::start(
+        accounts,
+        DevEcoClient::with_base_url(upstream.uri()),
+        ModelCatalog::fallback(),
+        GatewayConfig {
+            port: 0,
+            ..GatewayConfig::default()
+        },
+        Arc::new(Logger::new(20)),
+    )
+    .await
+    .unwrap();
+    let response = reqwest::Client::new()
+        .post(format!(
+            "http://127.0.0.1:{}/v1/chat/completions",
+            gateway.port()
+        ))
+        .json(&json!({
+            "model": "DeepSeek-V4.1-Flash-1017",
+            "stream": false,
+            "messages": [{"role":"user","content":"Say OK"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    let status = response.status();
+    let response_text = response.text().await.unwrap();
+    assert_eq!(status, 200, "gateway body: {response_text}");
+    let body: Value = serde_json::from_str(&response_text).unwrap();
+    assert_eq!(body["choices"][0]["message"]["content"], "OK");
+    let requests = upstream.received_requests().await.unwrap();
+    let refresh_request = requests
+        .iter()
+        .find(|request| request.method == "GET")
+        .unwrap();
+    assert_eq!(
+        refresh_request.headers.get("jwtToken").unwrap(),
+        "header.payload.signature"
+    );
+    assert_eq!(refresh_request.headers.get("refresh").unwrap(), "true");
+    gateway.stop().await;
+}

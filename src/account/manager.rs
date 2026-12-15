@@ -193,7 +193,30 @@ impl AccountManager {
         if account.expires_at > now_ms {
             return Ok(account.access_token);
         }
-        let refreshed = refresh(account.refresh_token.clone()).await?;
+        let refreshed = refresh(account.jwt_token.clone()).await?;
+        self.apply_refreshed(refreshed, now_ms)
+    }
+
+    pub async fn force_refresh<F, Fut>(
+        &self,
+        now_ms: i64,
+        refresh: F,
+    ) -> Result<String, AccountError>
+    where
+        F: FnOnce(String) -> Fut,
+        Fut: Future<Output = Result<RefreshResult, AccountError>>,
+    {
+        let _guard = self.refresh_lock.lock().await;
+        let account = active_account(self)?;
+        let refreshed = refresh(account.jwt_token.clone()).await?;
+        self.apply_refreshed(refreshed, now_ms)
+    }
+
+    fn apply_refreshed(
+        &self,
+        refreshed: RefreshResult,
+        now_ms: i64,
+    ) -> Result<String, AccountError> {
         let mut runtime = self
             .state
             .lock()
