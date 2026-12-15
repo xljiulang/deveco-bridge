@@ -1,4 +1,4 @@
-use deveco_bridge::account::{AccountManager, AccountStore, LoginResult};
+use deveco_bridge::account::{AccountManager, AccountState, AccountStore, LoginResult};
 use deveco_bridge::deveco_api::{DevEcoClient, ModelCatalog};
 use deveco_bridge::gateway::{GatewayConfig, GatewayHandle};
 use deveco_bridge::http_trace::HttpTraceStore;
@@ -365,6 +365,141 @@ async fn rejected_token_is_refreshed_and_retried_once() {
         "header.payload.signature"
     );
     assert_eq!(refresh_request.headers.get("refresh").unwrap(), "true");
+    gateway.stop().await;
+}
+
+#[tokio::test]
+async fn rejected_refresh_token_marks_account_expired() {
+    let upstream = MockServer::start().await;
+    let temp = tempfile::tempdir().unwrap();
+    let accounts = Arc::new(AccountManager::with_store(AccountStore::new(
+        temp.path().join("accounts.bin"),
+    )));
+    accounts
+        .complete_login(LoginResult {
+            user_id: "u-1".to_string(),
+            user_name: "alice".to_string(),
+            access_token: "expired-token".to_string(),
+            refresh_token: "old-refresh".to_string(),
+            jwt_token: "revoked-jwt".to_string(),
+            expires_at: 0,
+            is_real_name: true,
+        })
+        .unwrap();
+
+    Mock::given(method("GET"))
+        .and(path("/authrouter/auth/api/jwToken/check"))
+        .and(header("jwtToken", "revoked-jwt"))
+        .and(header("refresh", "true"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "status": false
+        })))
+        .expect(1)
+        .mount(&upstream)
+        .await;
+    let gateway = GatewayHandle::start(
+        Arc::clone(&accounts),
+        DevEcoClient::with_base_url(upstream.uri()),
+        ModelCatalog::fallback(),
+        GatewayConfig {
+            port: 0,
+            ..GatewayConfig::default()
+        },
+        Arc::new(Logger::new(20)),
+    )
+    .await
+    .unwrap();
+
+    let response = reqwest::Client::new()
+        .post(format!(
+            "http://127.0.0.1:{}/v1/chat/completions",
+            gateway.port()
+        ))
+        .json(&json!({
+            "model": "DeepSeek-V4.1-Flash-1017",
+            "messages": [{"role":"user","content":"Say OK"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), 401);
+    assert_eq!(accounts.status().state, AccountState::Expired);
+    gateway.stop().await;
+}
+
+#[tokio::test]
+async fn second_rejected_access_token_marks_account_expired() {
+    let upstream = MockServer::start().await;
+    let temp = tempfile::tempdir().unwrap();
+    let accounts = Arc::new(AccountManager::with_store(AccountStore::new(
+        temp.path().join("accounts.bin"),
+    )));
+    accounts
+        .complete_login(LoginResult {
+            user_id: "u-1".to_string(),
+            user_name: "alice".to_string(),
+            access_token: "stale-token".to_string(),
+            refresh_token: "old-refresh".to_string(),
+            jwt_token: "valid-jwt".to_string(),
+            expires_at: i64::MAX,
+            is_real_name: true,
+        })
+        .unwrap();
+
+    Mock::given(method("GET"))
+        .and(path("/authrouter/auth/api/jwToken/check"))
+        .and(header("jwtToken", "valid-jwt"))
+        .and(header("refresh", "true"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "status": true,
+            "userInfo": {
+                "accessToken": "still-rejected-token",
+                "refreshToken": "fresh-refresh",
+                "nationalCode": "CN",
+                "realName": "true"
+            }
+        })))
+        .expect(1)
+        .mount(&upstream)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/sse/codeGenie/maas/v2/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "errorCode": 4016,
+            "errorMsg": "invalid accessToken."
+        })))
+        .expect(2)
+        .mount(&upstream)
+        .await;
+    let gateway = GatewayHandle::start(
+        Arc::clone(&accounts),
+        DevEcoClient::with_base_url(upstream.uri()),
+        ModelCatalog::fallback(),
+        GatewayConfig {
+            port: 0,
+            ..GatewayConfig::default()
+        },
+        Arc::new(Logger::new(20)),
+    )
+    .await
+    .unwrap();
+
+    let response = reqwest::Client::new()
+        .post(format!(
+            "http://127.0.0.1:{}/v1/chat/completions",
+            gateway.port()
+        ))
+        .json(&json!({
+            "model": "DeepSeek-V4.1-Flash-1017",
+            "messages": [{"role":"user","content":"Say OK"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), 401);
+    assert_eq!(accounts.status().state, AccountState::Expired);
     gateway.stop().await;
 }
 

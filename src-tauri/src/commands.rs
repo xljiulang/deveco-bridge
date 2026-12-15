@@ -1,6 +1,8 @@
 use crate::state::{AppSnapshot, DesktopState};
 use crate::tray;
-use deveco_bridge::account::{AccountError, AccountStatus};
+use deveco_bridge::account::{
+    refresh_access_token, retry_after_invalid_token, AccountError, AccountStatus,
+};
 use deveco_bridge::deveco_api::{LoginCallback, LoginSession};
 use deveco_bridge::http_trace::{HttpTraceStore, HttpTraceSummary};
 use deveco_bridge::logging::LogEntry;
@@ -133,7 +135,7 @@ pub(crate) async fn refresh_account_data(state: &DesktopState) {
     if state.account.status().state != deveco_bridge::account::AccountState::Connected {
         return;
     }
-    let token = match valid_token(state).await {
+    let token = match acquire_access_token(state, false).await {
         Ok(token) => token,
         Err(error) => {
             state
@@ -143,15 +145,23 @@ pub(crate) async fn refresh_account_data(state: &DesktopState) {
         }
     };
     let local_version = state.catalog.read().await.version;
-    match state
-        .client
-        .fetch_models_or_cache(
-            &token,
-            local_version,
-            &deveco_bridge::paths::model_cache_path(),
-        )
-        .await
-    {
+    let client = state.client.clone();
+    let cache_path = deveco_bridge::paths::model_cache_path();
+    let models = retry_after_invalid_token(
+        token,
+        move |access_token| {
+            let client = client.clone();
+            let cache_path = cache_path.clone();
+            async move {
+                client
+                    .fetch_models_or_cache(&access_token, local_version, &cache_path)
+                    .await
+            }
+        },
+        || acquire_access_token(state, true),
+    )
+    .await;
+    match models {
         Ok(catalog) => {
             *state.catalog.write().await = catalog.clone();
             if let Some(gateway) = state.gateway.lock().await.clone() {
@@ -159,31 +169,67 @@ pub(crate) async fn refresh_account_data(state: &DesktopState) {
             }
             state.logger.log("info", "模型目录已刷新");
         }
-        Err(error) => state
-            .logger
-            .log("warn", format!("刷新模型目录失败: {error}")),
+        Err(error) => {
+            record_session_error(state, &error);
+            state
+                .logger
+                .log("warn", format!("刷新模型目录失败: {error}"));
+        }
     }
-    match state.client.fetch_quota(&token).await {
+    if state.account.status().state != deveco_bridge::account::AccountState::Connected {
+        return;
+    }
+    let token = match acquire_access_token(state, false).await {
+        Ok(token) => token,
+        Err(error) => {
+            state
+                .logger
+                .log("warn", format!("读取访问 Token 失败: {error}"));
+            return;
+        }
+    };
+    let client = state.client.clone();
+    let quota = retry_after_invalid_token(
+        token,
+        move |access_token| {
+            let client = client.clone();
+            async move { client.fetch_quota(&access_token).await }
+        },
+        || acquire_access_token(state, true),
+    )
+    .await;
+    match quota {
         Ok(quota) => {
             *state.quota.write().await = Some(quota);
             state.logger.log("info", "额度已刷新");
         }
-        Err(error) => state.logger.log("warn", format!("刷新额度失败: {error}")),
+        Err(error) => {
+            record_session_error(state, &error);
+            state.logger.log("warn", format!("刷新额度失败: {error}"));
+        }
     }
 }
 
-async fn valid_token(state: &DesktopState) -> Result<String, String> {
+async fn acquire_access_token(state: &DesktopState, force: bool) -> Result<String, AccountError> {
     let client = state.client.clone();
-    state
-        .account
-        .ensure_access_token(chrono::Utc::now().timestamp_millis(), |jwt| async move {
-            client
-                .refresh(&jwt)
-                .await
-                .map_err(|error| AccountError::Refresh(error.to_string()))
-        })
-        .await
-        .map_err(|error| error.to_string())
+    let logger = Arc::clone(&state.logger);
+    let now = chrono::Utc::now().timestamp_millis();
+    let refresh = move |jwt| {
+        let client = client.clone();
+        let logger = Arc::clone(&logger);
+        async move { refresh_access_token(client, logger, jwt).await }
+    };
+    if force {
+        state.account.force_refresh(now, refresh).await
+    } else {
+        state.account.ensure_access_token(now, refresh).await
+    }
+}
+
+fn record_session_error(state: &DesktopState, error: &AccountError) {
+    if let AccountError::SessionExpired(_) = error {
+        state.account.mark_expired(error.to_string());
+    }
 }
 
 #[tauri::command]
@@ -206,13 +252,13 @@ pub async fn activate_account(
     state: State<'_, Arc<DesktopState>>,
     user_name: String,
 ) -> Result<AccountStatus, CommandError> {
-    let status = state
+    state
         .account
         .activate_account(&user_name)
         .map_err(|error| CommandError::new("account_switch_failed", error.to_string()))?;
     refresh_account_data(&state).await;
     let _ = app.emit("deveco-bridge://snapshot", ());
-    Ok(status)
+    Ok(state.account.status())
 }
 
 #[tauri::command]
@@ -272,14 +318,32 @@ pub async fn refresh_quota(
     app: AppHandle,
     state: State<'_, Arc<DesktopState>>,
 ) -> Result<AppSnapshot, CommandError> {
-    let token = valid_token(&state)
-        .await
-        .map_err(|error| CommandError::new("account_required", error))?;
-    let quota = state
-        .client
-        .fetch_quota(&token)
-        .await
-        .map_err(|error| CommandError::new("quota_failed", error.to_string()))?;
+    let token = match acquire_access_token(&state, false).await {
+        Ok(token) => token,
+        Err(error) => {
+            record_session_error(&state, &error);
+            let _ = app.emit("deveco-bridge://snapshot", ());
+            return Err(CommandError::new("account_required", error.to_string()));
+        }
+    };
+    let client = state.client.clone();
+    let quota = match retry_after_invalid_token(
+        token,
+        move |access_token| {
+            let client = client.clone();
+            async move { client.fetch_quota(&access_token).await }
+        },
+        || acquire_access_token(&state, true),
+    )
+    .await
+    {
+        Ok(quota) => quota,
+        Err(error) => {
+            record_session_error(&state, &error);
+            let _ = app.emit("deveco-bridge://snapshot", ());
+            return Err(CommandError::new("quota_failed", error.to_string()));
+        }
+    };
     *state.quota.write().await = Some(quota);
     let _ = app.emit("deveco-bridge://snapshot", ());
     Ok(state.snapshot().await)

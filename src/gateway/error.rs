@@ -67,6 +67,12 @@ impl IntoResponse for GatewayError {
                 "请先登录华为账号".to_string(),
                 "authentication_error",
             ),
+            Self::Account(AccountError::SessionExpired(_)) => (
+                StatusCode::UNAUTHORIZED,
+                "authentication_required",
+                "华为登录已失效，请重新登录".to_string(),
+                "authentication_error",
+            ),
             Self::Account(error) => (
                 StatusCode::BAD_GATEWAY,
                 "account_error",

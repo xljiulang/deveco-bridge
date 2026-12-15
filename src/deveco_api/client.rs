@@ -2,7 +2,7 @@ use super::error::DevEcoApiError;
 use super::login::{parse_jwt_claims, AUTH_VERSION, DEFAULT_APP_ID};
 use super::models::ModelCatalog;
 use super::quota::QuotaSnapshot;
-use crate::account::{LoginResult, RefreshResult};
+use crate::account::{LoginResult, RefreshResult, ACCESS_TOKEN_TTL_MS};
 use rand::distributions::{Alphanumeric, DistString};
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, COOKIE};
 use serde_json::Value;
@@ -79,7 +79,7 @@ impl DevEcoClient {
             access_token: info.access_token,
             refresh_token: info.refresh_token,
             jwt_token: jwt,
-            expires_at: chrono::Utc::now().timestamp_millis() + 30 * 60 * 1000,
+            expires_at: chrono::Utc::now().timestamp_millis() + ACCESS_TOKEN_TTL_MS,
             is_real_name: info.is_real_name,
         })
     }
@@ -89,7 +89,7 @@ impl DevEcoClient {
         Ok(RefreshResult {
             access_token: info.access_token,
             refresh_token: info.refresh_token,
-            expires_at: chrono::Utc::now().timestamp_millis() + 30 * 60 * 1000,
+            expires_at: chrono::Utc::now().timestamp_millis() + ACCESS_TOKEN_TTL_MS,
             is_real_name: info.is_real_name,
         })
     }
@@ -108,6 +108,9 @@ impl DevEcoClient {
             .map_err(network)?;
         let status = response.status().as_u16();
         let text = response.text().await.map_err(network)?;
+        if status == 401 || status == 403 {
+            return Err(DevEcoApiError::InvalidToken);
+        }
         if status != 200 {
             return Err(DevEcoApiError::from_response(status, &text));
         }

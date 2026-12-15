@@ -125,6 +125,10 @@ impl GatewayState {
                 token = self.force_refresh_token().await?;
                 continue;
             }
+            if matches!(error, DevEcoApiError::InvalidToken) {
+                self.account.mark_expired("刷新后的访问令牌仍被上游拒绝");
+                self.logger.log("warn", "华为登录已失效，需要重新登录");
+            }
             self.record_failed_trace(protocol, &request_body, status_code, &content_type, &body);
             if matches!(error, DevEcoApiError::Remote { status: 200, .. }) {
                 self.logger.log(

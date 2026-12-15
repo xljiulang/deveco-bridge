@@ -1,6 +1,8 @@
 use deveco_bridge::account::{
-    AccountError, AccountManager, AccountState, AccountStore, LoginResult, RefreshResult,
+    retry_after_invalid_token, AccountError, AccountManager, AccountState, AccountStore,
+    LoginResult, RefreshResult,
 };
+use deveco_bridge::deveco_api::DevEcoApiError;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -66,6 +68,250 @@ fn logout_clears_active_session_but_preserves_saved_account() {
     assert_eq!(manager.status().state, AccountState::SignedOut);
     assert_eq!(manager.accounts().len(), 1);
     assert!(manager.access_token_for("alice").is_some());
+}
+
+#[test]
+fn expired_access_token_with_saved_jwt_reloads_as_connected() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("accounts.bin");
+    {
+        let manager = AccountManager::with_store(AccountStore::new(&path));
+        manager
+            .complete_login(login_result("alice", "expired-access", 0))
+            .unwrap();
+    }
+
+    let reloaded = AccountManager::with_store(AccountStore::new(&path));
+
+    assert_eq!(reloaded.status().state, AccountState::Connected);
+    assert_eq!(reloaded.status().expires_at, Some(0));
+}
+
+#[tokio::test]
+async fn refreshes_only_when_access_token_enters_five_minute_window() {
+    const NOW_MS: i64 = 1_000_000;
+    let calls = Arc::new(AtomicUsize::new(0));
+
+    let outside = tempfile::tempdir().unwrap();
+    let outside_manager =
+        AccountManager::with_store(AccountStore::new(outside.path().join("accounts.bin")));
+    outside_manager
+        .complete_login(login_result(
+            "outside",
+            "cached-token",
+            NOW_MS + 5 * 60 * 1000 + 1,
+        ))
+        .unwrap();
+    let outside_calls = Arc::clone(&calls);
+    let cached = outside_manager
+        .ensure_access_token(NOW_MS, |_| async move {
+            outside_calls.fetch_add(1, Ordering::SeqCst);
+            Ok::<_, AccountError>(RefreshResult {
+                access_token: "unexpected".to_string(),
+                refresh_token: "refresh".to_string(),
+                expires_at: i64::MAX,
+                is_real_name: true,
+            })
+        })
+        .await
+        .unwrap();
+    assert_eq!(cached, "cached-token");
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+    let within = tempfile::tempdir().unwrap();
+    let within_manager =
+        AccountManager::with_store(AccountStore::new(within.path().join("accounts.bin")));
+    within_manager
+        .complete_login(login_result(
+            "within",
+            "cached-token",
+            NOW_MS + 5 * 60 * 1000,
+        ))
+        .unwrap();
+    let within_calls = Arc::clone(&calls);
+    let refreshed = within_manager
+        .ensure_access_token(NOW_MS, |_| async move {
+            within_calls.fetch_add(1, Ordering::SeqCst);
+            Ok::<_, AccountError>(RefreshResult {
+                access_token: "fresh-token".to_string(),
+                refresh_token: "fresh-refresh".to_string(),
+                expires_at: i64::MAX,
+                is_real_name: true,
+            })
+        })
+        .await
+        .unwrap();
+    assert_eq!(refreshed, "fresh-token");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn refresh_errors_classify_only_rejected_credentials_as_terminal() {
+    assert!(matches!(
+        AccountError::from_refresh_error(DevEcoApiError::InvalidToken),
+        AccountError::SessionExpired(_)
+    ));
+    for error in [
+        DevEcoApiError::Network("offline".to_string()),
+        DevEcoApiError::Remote {
+            status: 503,
+            message: "unavailable".to_string(),
+        },
+        DevEcoApiError::RateLimited("slow down".to_string()),
+        DevEcoApiError::Decode("bad body".to_string()),
+    ] {
+        assert!(matches!(
+            AccountError::from_refresh_error(error),
+            AccountError::Refresh(_)
+        ));
+    }
+}
+
+#[tokio::test]
+async fn terminal_refresh_error_marks_account_expired() {
+    let temp = tempfile::tempdir().unwrap();
+    let manager = AccountManager::with_store(AccountStore::new(temp.path().join("accounts.bin")));
+    manager
+        .complete_login(login_result("alice", "expired", 0))
+        .unwrap();
+
+    let error = manager
+        .ensure_access_token(1_000, |_| async {
+            Err::<RefreshResult, _>(AccountError::SessionExpired("revoked".to_string()))
+        })
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, AccountError::SessionExpired(_)));
+    assert_eq!(manager.status().state, AccountState::Expired);
+    assert!(manager.access_token_for("alice").is_some());
+}
+
+#[tokio::test]
+async fn transient_refresh_error_preserves_connected_account() {
+    let temp = tempfile::tempdir().unwrap();
+    let manager = AccountManager::with_store(AccountStore::new(temp.path().join("accounts.bin")));
+    manager
+        .complete_login(login_result("alice", "expired", 0))
+        .unwrap();
+
+    let error = manager
+        .ensure_access_token(1_000, |_| async {
+            Err::<RefreshResult, _>(AccountError::Refresh("offline".to_string()))
+        })
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, AccountError::Refresh(_)));
+    assert_eq!(manager.status().state, AccountState::Connected);
+    assert!(manager.access_token_for("alice").is_some());
+}
+
+#[tokio::test]
+async fn missing_jwt_is_terminal_without_calling_refresh() {
+    let temp = tempfile::tempdir().unwrap();
+    let manager = AccountManager::with_store(AccountStore::new(temp.path().join("accounts.bin")));
+    let mut login = login_result("alice", "expired", 0);
+    login.jwt_token.clear();
+    manager.complete_login(login).unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let refresh_calls = Arc::clone(&calls);
+
+    let error = manager
+        .ensure_access_token(1_000, |_| async move {
+            refresh_calls.fetch_add(1, Ordering::SeqCst);
+            Ok::<_, AccountError>(RefreshResult {
+                access_token: "unexpected".to_string(),
+                refresh_token: "refresh".to_string(),
+                expires_at: i64::MAX,
+                is_real_name: true,
+            })
+        })
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, AccountError::SessionExpired(_)));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(manager.status().state, AccountState::Expired);
+}
+
+#[tokio::test]
+async fn successful_refresh_persists_new_access_token_for_restart() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("accounts.bin");
+    {
+        let manager = AccountManager::with_store(AccountStore::new(&path));
+        manager
+            .complete_login(login_result("alice", "expired", 0))
+            .unwrap();
+        manager
+            .ensure_access_token(1_000, |_| async {
+                Ok::<_, AccountError>(RefreshResult {
+                    access_token: "fresh-token".to_string(),
+                    refresh_token: "fresh-refresh".to_string(),
+                    expires_at: 30 * 60 * 1000,
+                    is_real_name: true,
+                })
+            })
+            .await
+            .unwrap();
+    }
+
+    let reloaded = AccountManager::with_store(AccountStore::new(&path));
+    assert_eq!(
+        reloaded.access_token_for("alice").as_deref(),
+        Some("fresh-token")
+    );
+    assert_eq!(reloaded.status().state, AccountState::Connected);
+    assert_eq!(reloaded.status().expires_at, Some(30 * 60 * 1000));
+}
+
+#[tokio::test]
+async fn retries_an_invalid_access_token_once() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let fetch_calls = Arc::clone(&calls);
+    let result = retry_after_invalid_token(
+        "stale".to_string(),
+        move |token| {
+            let calls = Arc::clone(&fetch_calls);
+            async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                if token == "fresh" {
+                    Ok("success")
+                } else {
+                    Err(DevEcoApiError::InvalidToken)
+                }
+            }
+        },
+        || async { Ok("fresh".to_string()) },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(result, "success");
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn second_invalid_token_is_terminal_without_another_refresh() {
+    let refresh_calls = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::clone(&refresh_calls);
+    let error = retry_after_invalid_token::<&str, _, _, _, _>(
+        "stale".to_string(),
+        |_| async { Err(DevEcoApiError::InvalidToken) },
+        move || {
+            let calls = Arc::clone(&calls);
+            async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Ok("fresh".to_string())
+            }
+        },
+    )
+    .await
+    .unwrap_err();
+
+    assert!(matches!(error, AccountError::SessionExpired(_)));
+    assert_eq!(refresh_calls.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]

@@ -165,3 +165,19 @@ async fn model_request_maps_invalid_token_envelope() {
     let error = client.fetch_models("bad", 0).await.unwrap_err();
     assert!(matches!(error, DevEcoApiError::InvalidToken));
 }
+
+#[tokio::test]
+async fn jwt_refresh_maps_forbidden_to_invalid_token() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/authrouter/auth/api/jwToken/check"))
+        .and(header("jwtToken", "expired-jwt"))
+        .and(header("refresh", "true"))
+        .respond_with(ResponseTemplate::new(403))
+        .mount(&server)
+        .await;
+
+    let client = DevEcoClient::with_base_url(server.uri());
+    let error = client.refresh("expired-jwt").await.unwrap_err();
+    assert!(matches!(error, DevEcoApiError::InvalidToken));
+}

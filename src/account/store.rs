@@ -84,8 +84,8 @@ impl AccountStore {
     }
 }
 
-pub(crate) fn state_for(account: &StoredAccount, now_ms: i64) -> AccountState {
-    if account.expires_at > now_ms {
+pub(crate) fn state_for(account: &StoredAccount) -> AccountState {
+    if !account.jwt_token.trim().is_empty() {
         AccountState::Connected
     } else {
         AccountState::Expired

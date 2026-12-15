@@ -2,7 +2,7 @@ use super::model::{
     AccountState, AccountStatus, LoginResult, RefreshResult, SavedAccount, StoredAccount,
 };
 use super::store::{state_for, AccountBook, AccountStore};
-use super::AccountError;
+use super::{AccountError, ACCESS_TOKEN_REFRESH_LEEWAY_MS};
 use chrono::Utc;
 use std::future::Future;
 use std::sync::Mutex;
@@ -27,7 +27,7 @@ impl AccountManager {
         let (book, status) = match store.load_book() {
             Ok(book) => {
                 let status = if let Some(account) = book.active_account() {
-                    status_from_account(account, Utc::now().timestamp_millis(), None)
+                    status_from_account(account, None)
                 } else {
                     AccountStatus::default()
                 };
@@ -72,7 +72,7 @@ impl AccountManager {
         }
         runtime.book.active_user_name = Some(login.user_name.clone());
         self.store.save_book(&runtime.book)?;
-        runtime.status = status_from_account(&stored, now, None);
+        runtime.status = status_from_account(&stored, None);
         Ok(runtime.status.clone())
     }
 
@@ -90,7 +90,7 @@ impl AccountManager {
             .ok_or_else(|| AccountError::NotFound(user_name.to_string()))?;
         runtime.book.active_user_name = Some(account.user_name.clone());
         self.store.save_book(&runtime.book)?;
-        runtime.status = status_from_account(&account, Utc::now().timestamp_millis(), None);
+        runtime.status = status_from_account(&account, None);
         Ok(runtime.status.clone())
     }
 
@@ -184,22 +184,34 @@ impl AccountManager {
         Fut: Future<Output = Result<RefreshResult, AccountError>>,
     {
         let account = active_account(self)?;
-        if account.expires_at > now_ms {
+        let refresh_at = now_ms.saturating_add(ACCESS_TOKEN_REFRESH_LEEWAY_MS);
+        if account.expires_at > refresh_at {
             return Ok(account.access_token);
         }
 
         let _guard = self.refresh_lock.lock().await;
         let account = active_account(self)?;
-        if account.expires_at > now_ms {
+        if account.expires_at > refresh_at {
             return Ok(account.access_token);
         }
-        let refreshed = refresh(account.jwt_token.clone()).await?;
-        self.apply_refreshed(refreshed, now_ms)
+        if account.jwt_token.trim().is_empty() {
+            let error = AccountError::SessionExpired("缺少华为登录令牌".to_string());
+            self.mark_expired(error.to_string());
+            return Err(error);
+        }
+        let refreshed = match refresh(account.jwt_token.clone()).await {
+            Ok(refreshed) => refreshed,
+            Err(error) => {
+                self.remember_refresh_error(&error);
+                return Err(error);
+            }
+        };
+        self.apply_refreshed(refreshed)
     }
 
     pub async fn force_refresh<F, Fut>(
         &self,
-        now_ms: i64,
+        _now_ms: i64,
         refresh: F,
     ) -> Result<String, AccountError>
     where
@@ -208,15 +220,22 @@ impl AccountManager {
     {
         let _guard = self.refresh_lock.lock().await;
         let account = active_account(self)?;
-        let refreshed = refresh(account.jwt_token.clone()).await?;
-        self.apply_refreshed(refreshed, now_ms)
+        if account.jwt_token.trim().is_empty() {
+            let error = AccountError::SessionExpired("缺少华为登录令牌".to_string());
+            self.mark_expired(error.to_string());
+            return Err(error);
+        }
+        let refreshed = match refresh(account.jwt_token.clone()).await {
+            Ok(refreshed) => refreshed,
+            Err(error) => {
+                self.remember_refresh_error(&error);
+                return Err(error);
+            }
+        };
+        self.apply_refreshed(refreshed)
     }
 
-    fn apply_refreshed(
-        &self,
-        refreshed: RefreshResult,
-        now_ms: i64,
-    ) -> Result<String, AccountError> {
+    fn apply_refreshed(&self, refreshed: RefreshResult) -> Result<String, AccountError> {
         let mut runtime = self
             .state
             .lock()
@@ -234,7 +253,7 @@ impl AccountManager {
         stored.refresh_token = refreshed.refresh_token;
         stored.expires_at = refreshed.expires_at;
         stored.is_real_name = refreshed.is_real_name;
-        runtime.status = status_from_account(stored, now_ms, None);
+        runtime.status = status_from_account(stored, None);
         self.store.save_book(&runtime.book)?;
         Ok(refreshed.access_token)
     }
@@ -253,6 +272,12 @@ impl AccountManager {
             error: Some(message.into()),
             expires_at: None,
         };
+    }
+
+    fn remember_refresh_error(&self, error: &AccountError) {
+        if matches!(error, AccountError::SessionExpired(_)) {
+            self.mark_expired(error.to_string());
+        }
     }
 }
 
@@ -273,13 +298,9 @@ fn active_account(manager: &AccountManager) -> Result<StoredAccount, AccountErro
         .ok_or(AccountError::NoActiveAccount)
 }
 
-fn status_from_account(
-    account: &StoredAccount,
-    now_ms: i64,
-    error: Option<String>,
-) -> AccountStatus {
+fn status_from_account(account: &StoredAccount, error: Option<String>) -> AccountStatus {
     AccountStatus {
-        state: state_for(account, now_ms),
+        state: state_for(account),
         user_name: Some(account.user_name.clone()),
         display_name: Some(account.user_name.clone()),
         error,
