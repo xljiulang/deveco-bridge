@@ -104,12 +104,14 @@ const percent = computed(() => usagePercent(props.app.quotaBucket));
               {{ app.gatewayListening ? "监听中" : "未监听" }}
             </span>
           </div>
-          <code class="endpoint-url">{{ app.baseUrl }}</code>
-          <button class="secondary compact copy-button" @click="app.copyValue('endpoint', app.baseUrl)">
-            <CheckCircle2 v-if="app.copiedKey === 'endpoint'" :size="14" />
-            <Copy v-else :size="14" />
-            {{ app.copiedKey === "endpoint" ? "已复制" : "复制地址" }}
-          </button>
+          <div class="endpoint-url">
+            <code :title="app.baseUrl">{{ app.baseUrl }}</code>
+            <button class="secondary compact copy-button" @click="app.copyValue('endpoint', app.baseUrl)">
+              <CheckCircle2 v-if="app.copiedKey === 'endpoint'" :size="14" />
+              <Copy v-else :size="14" />
+              {{ app.copiedKey === "endpoint" ? "已复制" : "复制地址" }}
+            </button>
+          </div>
           <div class="hint-box">
             <KeyRound :size="15" />
             <span>客户端 API Key 可任意填写或留空</span>

@@ -30,6 +30,15 @@ fn sse_tool_call() -> String {
     .join("\n")
 }
 
+fn sse_empty_legacy_function_call() -> String {
+    [
+        r#"data: {"choices":[{"index":0,"delta":{"content":"planned","function_call":{"name":"","arguments":""}},"finish_reason":"stop"}]}"#,
+        "data: [DONE]",
+        "",
+    ]
+    .join("\n")
+}
+
 async fn start_gateway() -> (MockServer, GatewayHandle, String) {
     let upstream = MockServer::start().await;
     let temp = tempfile::tempdir().unwrap();
@@ -194,6 +203,38 @@ async fn non_stream_aggregation_preserves_tool_calls() {
 }
 
 #[tokio::test]
+async fn non_stream_aggregation_ignores_empty_legacy_function_call() {
+    let (upstream, gateway, base) = start_gateway().await;
+    Mock::given(method("POST"))
+        .and(path("/sse/codeGenie/maas/v2/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            sse_empty_legacy_function_call().into_bytes(),
+            "text/event-stream",
+        ))
+        .mount(&upstream)
+        .await;
+
+    let response = reqwest::Client::new()
+        .post(format!("{base}/chat/completions"))
+        .json(&json!({
+            "model": "DeepSeek-V4.1-Flash-1017",
+            "stream": false,
+            "messages": [{"role":"user","content":"Say planned"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    let status = response.status();
+    let response_text = response.text().await.unwrap();
+    assert_eq!(status, 200, "gateway body: {response_text}");
+    let body: Value = serde_json::from_str(&response_text).unwrap();
+    assert_eq!(body["choices"][0]["message"]["content"], "planned");
+    assert_eq!(body["choices"][0]["finish_reason"], "stop");
+    assert!(body["choices"][0]["message"].get("function_call").is_none());
+    gateway.stop().await;
+}
+
+#[tokio::test]
 async fn responses_endpoint_translates_to_chat_and_back() {
     let (upstream, gateway, base) = start_gateway().await;
     Mock::given(method("POST"))
@@ -253,6 +294,38 @@ async fn responses_endpoint_streams_response_events() {
     assert!(body.contains("response.output_text.delta"));
     assert!(body.contains("OK"));
     assert!(body.contains("response.completed"));
+    gateway.stop().await;
+}
+
+#[tokio::test]
+async fn responses_stream_ignores_empty_legacy_function_call() {
+    let (upstream, gateway, base) = start_gateway().await;
+    Mock::given(method("POST"))
+        .and(path("/sse/codeGenie/maas/v2/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            sse_empty_legacy_function_call().into_bytes(),
+            "text/event-stream",
+        ))
+        .mount(&upstream)
+        .await;
+
+    let response = reqwest::Client::new()
+        .post(format!("{base}/responses"))
+        .json(&json!({
+            "model": "DeepSeek-V4.1-Flash-1017",
+            "input": "Say planned",
+            "stream": true
+        }))
+        .send()
+        .await
+        .unwrap();
+    let status = response.status();
+    let body = response.text().await.unwrap();
+    assert_eq!(status, 200, "gateway body: {body}");
+    assert!(body.contains("planned"));
+    assert!(body.contains("response.completed"));
+    assert!(!body.contains("function_call"));
+    assert!(!body.contains("response.failed"));
     gateway.stop().await;
 }
 

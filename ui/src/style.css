@@ -159,8 +159,10 @@ p { color: var(--muted-strong); line-height: 1.55; }
 }
 .section-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; }
 .card-meta { color: var(--muted); font-size: 12px; }
-.endpoint-url { display: block; margin: 16px 0 10px; padding: 12px; border: 1px solid var(--line); border-radius: 9px; background: #0b1016; color: #cce9ff; user-select: all; }
-.copy-button { width: fit-content; }
+.endpoint-url { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; margin: 16px 0 10px; padding: 8px 8px 8px 12px; border: 1px solid var(--line); border-radius: 9px; background: #0b1016; color: #cce9ff; }
+.endpoint-url code { min-width: 0; overflow: hidden; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; user-select: all; }
+.copy-button { width: fit-content; white-space: nowrap; }
+.endpoint-url .copy-button { gap: 5px; padding: 6px 8px; font-size: 11px; }
 .hint-box { display: flex; align-items: flex-start; gap: 9px; margin-top: 14px; padding: 10px; border-radius: 9px; background: #101923; color: var(--muted-strong); font-size: 12px; line-height: 1.45; }
 .quota { margin-top: 17px; padding: 13px; border: 1px solid var(--line-soft); border-radius: 11px; background: rgba(7,12,17,.38); }
 .usage-summary, .usage-meta { display: flex; justify-content: space-between; gap: 12px; font-size: 12px; }

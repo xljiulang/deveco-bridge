@@ -1,5 +1,5 @@
 import { mount } from "@vue/test-utils";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import ConnectView from "./ConnectView.vue";
 
 function app(signedIn: boolean) {
@@ -125,5 +125,26 @@ describe("ConnectView", () => {
     expect(wrapper.text()).not.toContain("连接流程");
     const glm = wrapper.findAll(".model-item")[1];
     expect(glm.text().match(/GLM-5\.3/g)?.length).toBe(1);
+  });
+
+  it("embeds the endpoint copy action in the endpoint box", async () => {
+    const copyValue = vi.fn();
+    const ready = app(true);
+    ready.copyValue = copyValue;
+    const wrapper = mount(ConnectView, { props: { app: ready as never } });
+
+    const endpoint = wrapper.get(".endpoint-url");
+    expect(endpoint.get("code").text()).toBe("http://127.0.0.1:11234/v1");
+    const copy = endpoint.get("button");
+    expect(copy.text()).toContain("复制地址");
+
+    await copy.trigger("click");
+    expect(copyValue).toHaveBeenCalledWith(
+      "endpoint",
+      "http://127.0.0.1:11234/v1",
+    );
+
+    const hint = wrapper.get(".hint-box");
+    expect(endpoint.element.contains(hint.element)).toBe(false);
   });
 });
