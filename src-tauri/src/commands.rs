@@ -124,6 +124,7 @@ async fn complete_login(session: LoginSession, state: &DesktopState) -> Result<(
         .account
         .complete_login(login)
         .map_err(|error| error.to_string())?;
+    state.logger.log("info", "华为账号登录成功");
     refresh_account_data(state).await;
     Ok(())
 }
@@ -156,13 +157,17 @@ pub(crate) async fn refresh_account_data(state: &DesktopState) {
             if let Some(gateway) = state.gateway.lock().await.clone() {
                 gateway.update_catalog(catalog).await;
             }
+            state.logger.log("info", "模型目录已刷新");
         }
         Err(error) => state
             .logger
             .log("warn", format!("刷新模型目录失败: {error}")),
     }
     match state.client.fetch_quota(&token).await {
-        Ok(quota) => *state.quota.write().await = Some(quota),
+        Ok(quota) => {
+            *state.quota.write().await = Some(quota);
+            state.logger.log("info", "额度已刷新");
+        }
         Err(error) => state.logger.log("warn", format!("刷新额度失败: {error}")),
     }
 }
@@ -234,6 +239,9 @@ pub async fn start_gateway(
         .start_gateway(port)
         .await
         .map_err(|error| CommandError::new("gateway_start_failed", error))?;
+    state
+        .logger
+        .log("info", format!("本机网关已启动，端口 {port}"));
     let _ = app.emit("deveco-bridge://snapshot", ());
     Ok(state.snapshot().await)
 }
@@ -244,6 +252,7 @@ pub async fn stop_gateway(
     state: State<'_, Arc<DesktopState>>,
 ) -> Result<AppSnapshot, CommandError> {
     state.stop_gateway().await;
+    state.logger.log("info", "本机网关已停止");
     let _ = app.emit("deveco-bridge://snapshot", ());
     Ok(state.snapshot().await)
 }

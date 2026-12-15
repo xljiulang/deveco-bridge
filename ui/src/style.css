@@ -198,6 +198,17 @@ input, select {
 .segmented { display: inline-flex; margin-bottom: 14px; padding: 3px; border: 1px solid var(--line-soft); border-radius: 10px; background: #0d131a; }
 .segmented button { min-height: 30px; border: 0; background: transparent; color: var(--muted); }
 .segmented button.active { background: #1a2939; color: #dcefff; }
+.filter-control { display: flex; min-height: 34px; align-items: center; gap: 7px; padding: 0 9px; border: 1px solid var(--line); border-radius: var(--control-radius); color: var(--muted); }
+.filter-control:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.filter-control .select-menu { width: auto; }
+.select-menu { position: relative; width: 100%; }
+.select-trigger { width: 100%; min-height: 34px; justify-content: space-between; border: 0; background: transparent; color: var(--text); font-size: 12px; font-weight: 650; }
+.filter-control .select-trigger { width: auto; padding: 0; }
+.select-trigger.open > svg { transform: rotate(180deg); }
+.select-panel { position: fixed; z-index: 100; display: grid; min-width: 120px; gap: 2px; padding: 5px; border: 1px solid var(--line); border-radius: 10px; background: #101720; box-shadow: var(--shadow); }
+.select-option { width: 100%; min-height: 32px; justify-content: space-between; border: 0; background: transparent; color: var(--muted-strong); font-size: 12px; font-weight: 600; text-align: left; }
+.select-option.highlighted, .select-option:hover:not(:disabled) { background: var(--accent-soft); color: var(--text); }
+.select-option[aria-selected="true"] { color: var(--accent); }
 .table-card { padding: 0; overflow-x: auto; }
 .table-row { display: grid; grid-template-columns: 190px 80px minmax(0, 1fr); align-items: start; gap: 14px; padding: 10px 14px; border-bottom: 1px solid var(--line-soft); font-size: 12px; line-height: 1.45; }
 .table-row:last-child { border-bottom: 0; }
@@ -208,6 +219,7 @@ input, select {
 }
 .time-cell { color: var(--muted); font-family: "Cascadia Code", monospace; font-size: 11px; }
 .level { color: var(--accent); text-transform: uppercase; }
+.level.info { color: var(--accent); }
 .level.error { color: var(--danger); }
 .level.warn { color: var(--warning); }
 .clickable { width: 100%; justify-content: stretch; border: 0; border-radius: 0; background: transparent; color: var(--text); font-weight: 500; text-align: left; }

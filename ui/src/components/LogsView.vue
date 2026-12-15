@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { FolderOpen, RefreshCw } from "@lucide/vue";
+import { FolderOpen, ListFilter, RefreshCw } from "@lucide/vue";
+import SelectMenu from "./SelectMenu.vue";
 import type { DesktopApp } from "../composables/useDesktopApp";
 import { formatBytes } from "../format";
 
@@ -11,6 +12,14 @@ defineProps<{ app: DesktopApp }>();
     <header class="page-head">
       <div><p class="eyebrow">LOGS</p><h1>日志</h1></div>
       <div class="head-actions">
+        <div v-if="app.logMode === 'runtime'" class="filter-control" title="筛选日志级别">
+          <ListFilter :size="15" />
+          <SelectMenu
+            v-model="app.logFilter"
+            :options="app.logLevelOptions"
+            aria-label="日志级别"
+          />
+        </div>
         <button class="secondary" @click="app.showLogsFolder"><FolderOpen :size="15" />打开日志目录</button>
         <button class="secondary" @click="app.logMode === 'runtime' ? app.loadLogs() : app.loadHttpTraces()">
           <RefreshCw :size="15" />刷新
@@ -25,8 +34,8 @@ defineProps<{ app: DesktopApp }>();
 
     <article v-if="app.logMode === 'runtime'" class="card table-card">
       <div class="table-row table-head"><span>时间</span><span>级别</span><span>消息</span></div>
-      <div v-if="app.logs.length === 0" class="empty-table">暂无运行日志</div>
-      <div v-for="(entry, index) in [...app.logs].reverse()" :key="`${entry.time}-${index}`" class="table-row">
+      <div v-if="app.filteredLogs.length === 0" class="empty-table">暂无运行日志</div>
+      <div v-for="(entry, index) in app.filteredLogs" :key="`${entry.time}-${index}`" class="table-row">
         <span class="time-cell">{{ entry.time }}</span>
         <span><b class="level" :class="entry.level">{{ entry.level }}</b></span>
         <span>{{ entry.message }}</span>

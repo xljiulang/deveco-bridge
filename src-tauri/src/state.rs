@@ -126,5 +126,6 @@ pub fn initialize_state() -> Result<Arc<DesktopState>, String> {
         quota: tokio::sync::RwLock::new(None),
         login_in_progress: AtomicBool::new(false),
     });
+    state.logger.log("info", "应用已启动");
     Ok(state)
 }

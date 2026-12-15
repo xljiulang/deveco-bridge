@@ -83,6 +83,8 @@ export interface LogEntry {
   message: string;
 }
 
+export type LogLevelFilter = "all" | "info" | "warn" | "error";
+
 export interface HttpTraceSummary {
   id: string;
   startedAt: string;

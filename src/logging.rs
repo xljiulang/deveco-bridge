@@ -56,7 +56,7 @@ impl Logger {
             entries.push_back(entry);
         }
         if let Some(path) = &self.file {
-            let line = format!("{} {} {}\n", Local::now().to_rfc3339(), level, message);
+            let line = format!("{} [{}] {}\n", Local::now().to_rfc3339(), level, message);
             use std::io::Write;
             if let Ok(mut file) = std::fs::OpenOptions::new()
                 .create(true)
@@ -125,5 +125,28 @@ mod tests {
         assert!(!output.contains("sid=one"));
         assert!(!output.contains("local-secret"));
         assert_eq!(output.matches("[REDACTED]").count(), 3);
+    }
+
+    #[test]
+    fn recent_returns_info_entries() {
+        let logger = Logger::new(4);
+
+        logger.log("info", "application started");
+
+        let entries = logger.recent(10);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].level, "info");
+        assert_eq!(entries[0].message, "application started");
+    }
+
+    #[test]
+    fn file_sink_records_info_level() {
+        let dir = tempfile::tempdir().unwrap();
+        let logger = Logger::with_file(4, dir.path());
+
+        logger.log("info", "application started");
+
+        let text = std::fs::read_to_string(dir.path().join("deveco-bridge.log")).unwrap();
+        assert!(text.contains("[info] application started"));
     }
 }

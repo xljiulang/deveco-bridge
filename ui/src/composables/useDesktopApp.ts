@@ -22,6 +22,7 @@ import type {
   AppSnapshot,
   HttpTraceSummary,
   LogEntry,
+  LogLevelFilter,
   Settings,
 } from "../types";
 
@@ -34,6 +35,7 @@ export function useDesktopApp() {
   const snapshot = ref<AppSnapshot | null>(null);
   const tab = ref<Tab>("connect");
   const logMode = ref<LogMode>("runtime");
+  const logFilter = ref<LogLevelFilter>("all");
   const busy = ref(false);
   const error = ref<string | null>(null);
   const notice = ref<string | null>(null);
@@ -99,6 +101,19 @@ export function useDesktopApp() {
     if (account !== "connected") return "未登录";
     if (snapshot.value?.gateway.error) return "网关异常";
     return gatewayListening.value ? "在线" : "网关已停止";
+  });
+  const logLevelOptions: Array<{ value: LogLevelFilter; label: string }> = [
+    { value: "all", label: "全部" },
+    { value: "info", label: "Info" },
+    { value: "warn", label: "Warn" },
+    { value: "error", label: "Error" },
+  ];
+  const filteredLogs = computed(() => {
+    const filtered =
+      logFilter.value === "all"
+        ? logs.value
+        : logs.value.filter((entry) => entry.level === logFilter.value);
+    return [...filtered].reverse();
   });
   function applySettingsDraft(settings: Settings) {
     settingsDraft.localPort = settings.localPort;
@@ -348,11 +363,13 @@ export function useDesktopApp() {
     snapshot,
     tab,
     logMode,
+    logFilter,
     busy,
     accountBusy,
     error,
     notice,
     logs,
+    filteredLogs,
     httpTraces,
     copiedKey,
     pendingRemoval,
@@ -366,6 +383,7 @@ export function useDesktopApp() {
     models,
     quotaBucket,
     statusLabel,
+    logLevelOptions,
     login,
     switchAccount,
     signOut,

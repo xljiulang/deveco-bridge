@@ -135,4 +135,33 @@ describe("useDesktopApp", () => {
     expect(mocks.refreshQuota).toHaveBeenCalledTimes(2);
     wrapper.unmount();
   });
+
+  it("filters runtime logs by level in reverse order", async () => {
+    mocks.getLogs.mockResolvedValueOnce([
+      { time: "1", level: "info", message: "old info" },
+      { time: "2", level: "warn", message: "old warn" },
+      { time: "3", level: "error", message: "old error" },
+      { time: "4", level: "info", message: "new info" },
+    ]);
+
+    const wrapper = mount(Harness);
+    await flushPromises();
+    const app = (wrapper.vm as unknown as { app: ReturnType<typeof useDesktopApp> }).app;
+
+    expect(app.logFilter).toBe("all");
+    expect(app.filteredLogs.map((entry) => entry.message)).toEqual([
+      "new info",
+      "old error",
+      "old warn",
+      "old info",
+    ]);
+
+    app.logFilter = "info";
+    expect(app.filteredLogs.map((entry) => entry.message)).toEqual([
+      "new info",
+      "old info",
+    ]);
+
+    wrapper.unmount();
+  });
 });
