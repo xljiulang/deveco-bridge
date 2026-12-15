@@ -27,6 +27,8 @@ import type {
 
 export type Tab = "connect" | "settings" | "logs" | "about";
 export type LogMode = "runtime" | "http";
+export const PROJECT_HOME_URL =
+  "https://github.com/xljiulang/deveco-bridge";
 
 export function useDesktopApp() {
   const snapshot = ref<AppSnapshot | null>(null);
@@ -51,6 +53,9 @@ export function useDesktopApp() {
   let noticeTimer: number | undefined;
   let copiedTimer: number | undefined;
   let logTimer: number | undefined;
+  let quotaTimer: number | undefined;
+  let quotaRefreshing = false;
+  let settingsHydrated = false;
 
   const accountConnected = computed(
     () => snapshot.value?.account.state === "connected",
@@ -95,44 +100,6 @@ export function useDesktopApp() {
     if (snapshot.value?.gateway.error) return "网关异常";
     return gatewayListening.value ? "在线" : "网关已停止";
   });
-  const pipelineSteps = computed(() => {
-    const accountDone = accountConnected.value;
-    const modelsDone = accountDone && models.value.length > 0;
-    return [
-      {
-        label: "华为账号",
-        detail: snapshot.value?.account.displayName || "等待浏览器登录",
-        tone: accountDone
-          ? "done"
-          : snapshot.value?.account.state === "failed"
-            ? "error"
-            : "current",
-      },
-      {
-        label: "模型目录",
-        detail: modelsDone
-          ? `${models.value.length} 个可用模型`
-          : "按需刷新",
-        tone: modelsDone
-          ? "done"
-          : accountDone
-            ? "current"
-            : "pending",
-      },
-      {
-        label: "本地网关",
-        detail: gatewayListening.value
-          ? `127.0.0.1:${snapshot.value?.gateway.port}`
-          : "未监听",
-        tone: gatewayListening.value
-          ? "done"
-          : snapshot.value?.gateway.error
-            ? "error"
-            : "pending",
-      },
-    ] as const;
-  });
-
   function applySettingsDraft(settings: Settings) {
     settingsDraft.localPort = settings.localPort;
     settingsDraft.httpLogFilter = settings.httpLogFilter;
@@ -142,8 +109,12 @@ export function useDesktopApp() {
   async function refresh() {
     try {
       const next = await getSnapshot();
+      const shouldSyncDraft = !settingsHydrated || !settingsDirty.value;
       snapshot.value = next;
-      if (!settingsDirty.value) applySettingsDraft(next.settings);
+      if (shouldSyncDraft) {
+        applySettingsDraft(next.settings);
+        settingsHydrated = true;
+      }
       if (next.account.error) error.value = next.account.error;
       if (next.gateway.error) error.value = next.gateway.error;
     } catch (cause) {
@@ -227,8 +198,23 @@ export function useDesktopApp() {
     await run(() => refreshModels(), "模型目录已刷新");
   }
 
-  async function updateQuota() {
-    await run(() => refreshQuota(), "共享额度已刷新");
+  async function refreshQuotaQuietly() {
+    if (
+      quotaRefreshing ||
+      document.visibilityState !== "visible" ||
+      !accountConnected.value
+    ) {
+      return;
+    }
+    quotaRefreshing = true;
+    try {
+      const next = await refreshQuota();
+      if (accountConnected.value) snapshot.value = next;
+    } catch {
+      // Keep the last successful quota; automatic refresh is best-effort.
+    } finally {
+      quotaRefreshing = false;
+    }
   }
 
   async function save() {
@@ -305,6 +291,10 @@ export function useDesktopApp() {
     }
   }
 
+  async function openProjectHome() {
+    await openUrl(PROJECT_HOME_URL);
+  }
+
   function openConnect() {
     tab.value = "connect";
   }
@@ -315,6 +305,12 @@ export function useDesktopApp() {
 
   function openAbout() {
     tab.value = "about";
+  }
+
+  function handleVisibilityChange() {
+    if (document.visibilityState === "visible") {
+      void refreshQuotaQuietly();
+    }
   }
 
   onMounted(async () => {
@@ -333,6 +329,10 @@ export function useDesktopApp() {
         else void loadHttpTraces();
       }
     }, 30_000);
+    quotaTimer = window.setInterval(() => {
+      void refreshQuotaQuietly();
+    }, 60_000);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
   });
 
   onBeforeUnmount(() => {
@@ -340,6 +340,8 @@ export function useDesktopApp() {
     if (noticeTimer) window.clearTimeout(noticeTimer);
     if (copiedTimer) window.clearTimeout(copiedTimer);
     if (logTimer) window.clearInterval(logTimer);
+    if (quotaTimer) window.clearInterval(quotaTimer);
+    document.removeEventListener("visibilitychange", handleVisibilityChange);
   });
 
   return reactive({
@@ -364,7 +366,6 @@ export function useDesktopApp() {
     models,
     quotaBucket,
     statusLabel,
-    pipelineSteps,
     login,
     switchAccount,
     signOut,
@@ -373,7 +374,6 @@ export function useDesktopApp() {
     confirmRemoveAccount,
     toggleGateway,
     updateModels,
-    updateQuota,
     save,
     copyValue,
     loadLogs,
@@ -382,6 +382,7 @@ export function useDesktopApp() {
     openTrace,
     showLogsFolder,
     openUrl,
+    openProjectHome,
     openConnect,
     openSettings,
     openAbout,

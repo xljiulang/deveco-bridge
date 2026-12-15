@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ExternalLink, FolderOpen, Info } from "@lucide/vue";
+import { ExternalLink, Info } from "@lucide/vue";
 import type { DesktopApp } from "../composables/useDesktopApp";
 
 defineProps<{ app: DesktopApp }>();
@@ -7,28 +7,46 @@ defineProps<{ app: DesktopApp }>();
 
 <template>
   <section class="page">
-    <header class="page-head"><div><p class="eyebrow">ABOUT</p><h1>关于</h1></div></header>
-    <div class="about-grid">
-      <article class="card about-hero">
-        <div class="brand-mark large">D</div>
-        <div><span class="card-label">DEVECO BRIDGE</span><h2>本机 AI 代理</h2><p>版本 {{ app.snapshot?.version || "0.1.0" }}</p></div>
-      </article>
-      <article class="card">
-        <h2><Info :size="16" />个人本机工具</h2>
-        <p>DevEco Bridge 通过自己的华为账号登录，将 DevEco MaaS 转换为仅监听 127.0.0.1 的 OpenAI 兼容端点。</p>
-        <p>它不是华为官方产品。内置接口可能随上游版本变化，请勿共享本机账号凭据。</p>
-      </article>
-      <article class="card">
-        <h2><FolderOpen :size="16" />本机数据</h2>
-        <p><b>运行日志</b><code>{{ app.snapshot?.logsPath }}</code></p>
-        <p><b>HTTP Trace</b><code>{{ app.snapshot?.httpLogsPath }}</code></p>
-        <button class="secondary" @click="app.showLogsFolder"><FolderOpen :size="15" />打开日志目录</button>
-      </article>
-      <article class="card">
-        <h2><ExternalLink :size="16" />开源归属</h2>
-        <p>界面与网关结构参考 MIT 许可的 CNB Bridge，并保留其归属声明。</p>
-        <button class="secondary" @click="app.openUrl('https://github.com/xljiulang/cnb-bridge')">查看 CNB Bridge</button>
-      </article>
-    </div>
+    <header class="page-head">
+      <div class="page-title">
+        <p class="eyebrow">ABOUT</p>
+        <h1>DevEco Bridge</h1>
+        <p class="muted">把华为 DevEco MaaS 的内置模型安全连接到本机 loopback。</p>
+      </div>
+    </header>
+
+    <article class="card details-card">
+      <div class="section-head">
+        <div>
+          <span class="card-label">应用</span>
+          <h2>
+            <Info :size="16" aria-hidden="true" />
+            应用信息
+          </h2>
+        </div>
+      </div>
+      <dl>
+        <div>
+          <dt>版本</dt>
+          <dd><code>{{ app.snapshot?.version || "0.1.0" }}</code></dd>
+        </div>
+        <div><dt>运行方式</dt><dd>Tauri 桌面客户端</dd></div>
+        <div><dt>本机端点</dt><dd><code>{{ app.baseUrl }}</code></dd></div>
+        <div>
+          <dt>项目主页</dt>
+          <dd>
+            <button
+              type="button"
+              class="inline-link project-home-action"
+              @click="app.openProjectHome"
+            >
+              <ExternalLink :size="14" aria-hidden="true" />
+              项目主页
+            </button>
+          </dd>
+        </div>
+        <div><dt>作者</dt><dd>老九</dd></div>
+      </dl>
+    </article>
   </section>
 </template>

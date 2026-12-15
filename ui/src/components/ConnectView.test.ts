@@ -33,6 +33,16 @@ function app(signedIn: boolean) {
               supportsStreaming: true,
               supportsReasoning: true,
             },
+            {
+              id: "GLM-5.3",
+              displayName: "GLM-5.3",
+              contextWindow: 65536,
+              maxOutputTokens: 4096,
+              inputModalities: ["text"],
+              supportsTools: true,
+              supportsStreaming: true,
+              supportsReasoning: false,
+            },
           ]
         : [],
       quota: signedIn
@@ -63,6 +73,16 @@ function app(signedIn: boolean) {
             supportsTools: true,
             supportsStreaming: true,
             supportsReasoning: true,
+          },
+          {
+            id: "GLM-5.3",
+            displayName: "GLM-5.3",
+            contextWindow: 65536,
+            maxOutputTokens: 4096,
+            inputModalities: ["text"],
+            supportsTools: true,
+            supportsStreaming: true,
+            supportsReasoning: false,
           },
         ]
       : [],
@@ -99,5 +119,11 @@ describe("ConnectView", () => {
     expect(wrapper.text()).toContain("DeepSeek-V4.1-Flash-1017");
     expect(wrapper.text()).toContain("今日共享额度");
     expect(wrapper.text()).toContain("任意填写或留空");
+    expect(wrapper.text()).toContain("客户端 API Key 可任意填写或留空");
+    expect(wrapper.text()).not.toContain("网关只监听 127.0.0.1");
+    expect(wrapper.text()).not.toContain("刷新额度");
+    expect(wrapper.text()).not.toContain("连接流程");
+    const glm = wrapper.findAll(".model-item")[1];
+    expect(glm.text().match(/GLM-5\.3/g)?.length).toBe(1);
   });
 });

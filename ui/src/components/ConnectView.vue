@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import {
-  AlertTriangle,
   CheckCircle2,
   CircleUserRound,
   Copy,
@@ -93,11 +92,6 @@ const percent = computed(() => usagePercent(props.app.quotaBucket));
           </div>
           <p v-else class="empty-copy">尚未读取额度。</p>
 
-          <div class="account-actions">
-            <button class="secondary compact" :disabled="app.busy" @click="app.updateQuota">
-              <RefreshCw :size="14" />刷新额度
-            </button>
-          </div>
         </article>
 
         <article class="card">
@@ -118,7 +112,7 @@ const percent = computed(() => usagePercent(props.app.quotaBucket));
           </button>
           <div class="hint-box">
             <KeyRound :size="15" />
-            <span>客户端 API Key 可任意填写或留空。网关只监听 127.0.0.1。</span>
+            <span>客户端 API Key 可任意填写或留空</span>
           </div>
         </article>
       </div>
@@ -138,7 +132,7 @@ const percent = computed(() => usagePercent(props.app.quotaBucket));
             <div class="model-item-head">
               <div>
                 <strong>{{ model.displayName }}</strong>
-                <code>{{ model.id }}</code>
+                <code v-if="model.displayName !== model.id">{{ model.id }}</code>
               </div>
               <button class="secondary compact" @click="app.copyValue(`model:${model.id}`, model.id)">
                 <CheckCircle2 v-if="app.copiedKey === `model:${model.id}`" :size="14" />
@@ -157,22 +151,6 @@ const percent = computed(() => usagePercent(props.app.quotaBucket));
         </div>
       </article>
 
-      <article class="card">
-        <div class="section-head">
-          <div><span class="card-label">连接流程</span><h2>本机运行状态</h2></div>
-          <span class="card-meta">端口 {{ app.snapshot?.gateway.port }}</span>
-        </div>
-        <div class="pipeline">
-          <div v-for="(step, index) in app.pipelineSteps" :key="step.label" class="step" :class="step.tone">
-            <span class="step-icon">
-              <CheckCircle2 v-if="step.tone === 'done'" :size="16" />
-              <AlertTriangle v-else-if="step.tone === 'error'" :size="16" />
-              <span v-else>{{ index + 1 }}</span>
-            </span>
-            <div><strong>{{ step.label }}</strong><small>{{ step.detail }}</small></div>
-          </div>
-        </div>
-      </article>
     </div>
   </section>
 </template>

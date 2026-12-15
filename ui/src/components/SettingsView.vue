@@ -25,11 +25,11 @@ defineProps<{ app: DesktopApp }>();
           <h2><Server :size="16" />本机网关端口</h2>
           <p>OpenAI 兼容端点只监听 127.0.0.1，修改后网关会立即重新绑定。</p>
         </div>
-        <div class="settings-field">
-          <label>监听端口</label>
+        <label class="settings-field">
+          <span>监听端口</span>
           <input v-model.number="app.settingsDraft.localPort" type="number" min="1" max="65535" />
           <small>默认使用 11234，避免与 CNB Bridge 的 11233 冲突。</small>
-        </div>
+        </label>
       </article>
 
       <article class="card settings-card">
@@ -38,14 +38,14 @@ defineProps<{ app: DesktopApp }>();
           <h2><ScrollText :size="16" />HTTP Trace</h2>
           <p>控制请求日志写入范围。Authorization、Cookie 和 API Key 始终脱敏。</p>
         </div>
-        <div class="settings-field narrow">
-          <label>记录策略</label>
+        <label class="settings-field narrow">
+          <span>记录策略</span>
           <select v-model="app.settingsDraft.httpLogFilter">
             <option value="abnormal">仅异常</option>
             <option value="all">所有请求</option>
           </select>
           <small>错误、断流和客户端中断在两种策略下都会保留。</small>
-        </div>
+        </label>
       </article>
 
       <article class="card settings-card">
