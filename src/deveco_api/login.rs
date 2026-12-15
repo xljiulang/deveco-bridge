@@ -9,6 +9,7 @@ use url::form_urlencoded;
 pub const AUTH_APPLY_PATH: &str = "/console/DevEcoIDE/apply";
 pub const DEFAULT_APP_ID: &str = "1008";
 pub const AUTH_VERSION: &str = "1.0.0";
+pub const DEFAULT_LOGIN_PORTS: [u16; 5] = [10101, 34567, 34568, 34569, 34570];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoginCallback {
@@ -34,7 +35,7 @@ impl LoginCallback {
         }
         if quit
             .as_deref()
-            .is_some_and(|value| value == "true" || value == "access_denied")
+            .is_some_and(|value| value == "true" || value == "quit" || value == "access_denied")
         {
             return Err(DevEcoApiError::Login("用户取消了登录".to_string()));
         }
@@ -88,9 +89,32 @@ pub struct LoginSession {
 
 impl LoginSession {
     pub async fn bind(base_url: impl Into<String>) -> Result<Self, DevEcoApiError> {
-        let listener = TcpListener::bind(("127.0.0.1", 0))
-            .await
-            .map_err(|error| DevEcoApiError::Login(format!("绑定登录回调端口失败: {error}")))?;
+        Self::bind_with_ports(base_url, DEFAULT_LOGIN_PORTS).await
+    }
+
+    pub async fn bind_with_ports(
+        base_url: impl Into<String>,
+        ports: impl IntoIterator<Item = u16>,
+    ) -> Result<Self, DevEcoApiError> {
+        let mut listener = None;
+        let mut last_error = None;
+        for port in ports {
+            match TcpListener::bind(("127.0.0.1", port)).await {
+                Ok(bound) => {
+                    listener = Some(bound);
+                    break;
+                }
+                Err(error) => last_error = Some(error),
+            }
+        }
+        let listener = listener.ok_or_else(|| {
+            DevEcoApiError::Login(format!(
+                "登录回调端口均被占用: {}",
+                last_error
+                    .map(|error| error.to_string())
+                    .unwrap_or_else(|| "没有可用端口".to_string())
+            ))
+        })?;
         let port = listener
             .local_addr()
             .map_err(|error| DevEcoApiError::Login(format!("读取登录回调端口失败: {error}")))?
@@ -116,33 +140,147 @@ impl LoginSession {
     }
 
     pub async fn wait_for_callback(self) -> Result<LoginCallback, DevEcoApiError> {
-        let (mut stream, _) = self
-            .listener
-            .accept()
-            .await
-            .map_err(|error| DevEcoApiError::Login(format!("等待登录回调失败: {error}")))?;
-        let mut buffer = vec![0u8; 16384];
+        loop {
+            let (mut stream, _) = self
+                .listener
+                .accept()
+                .await
+                .map_err(|error| DevEcoApiError::Login(format!("等待登录回调失败: {error}")))?;
+            let request = match read_request(&mut stream).await {
+                Ok(request) => request,
+                Err(_) => {
+                    write_response(&mut stream, "400 Bad Request", None, b"Bad Request").await;
+                    continue;
+                }
+            };
+            let mut request_line = request.first_line.split_whitespace();
+            let Some(method) = request_line.next() else {
+                write_response(&mut stream, "400 Bad Request", None, b"Bad Request").await;
+                continue;
+            };
+            let Some(target) = request_line.next() else {
+                write_response(&mut stream, "400 Bad Request", None, b"Bad Request").await;
+                continue;
+            };
+            let (path, query) = target.split_once('?').unwrap_or((target, ""));
+            if path != "/callback" {
+                write_response(&mut stream, "404 Not Found", None, b"Not Found").await;
+                continue;
+            }
+
+            let form = if method.eq_ignore_ascii_case("POST") && !request.body.is_empty() {
+                String::from_utf8_lossy(&request.body).into_owned()
+            } else {
+                query.to_string()
+            };
+            if !has_field(&form, "code") {
+                write_response(&mut stream, "400 Bad Request", None, b"Missing code").await;
+                continue;
+            }
+            match LoginCallback::parse(&form, &self.state) {
+                Ok(callback) => {
+                    let location = format!("{}/console/DevEcoCode/loginSuccess", self.base_url);
+                    write_response(&mut stream, "302 Found", Some(&location), b"").await;
+                    return Ok(callback);
+                }
+                Err(error) if error.to_string().contains("state 不匹配") => {
+                    write_response(&mut stream, "400 Bad Request", None, b"Invalid state").await;
+                }
+                Err(error) => {
+                    let location = format!("{}/console/DevEcoCode/loginFailed", self.base_url);
+                    write_response(&mut stream, "302 Found", Some(&location), b"").await;
+                    return Err(error);
+                }
+            }
+        }
+    }
+}
+
+struct HttpRequest {
+    first_line: String,
+    body: Vec<u8>,
+}
+
+async fn read_request(stream: &mut tokio::net::TcpStream) -> Result<HttpRequest, DevEcoApiError> {
+    const MAX_REQUEST_BYTES: usize = 64 * 1024;
+    let mut bytes = Vec::with_capacity(4096);
+    let header_end = loop {
+        if let Some(position) = find_header_end(&bytes) {
+            break position;
+        }
+        if bytes.len() >= MAX_REQUEST_BYTES {
+            return Err(DevEcoApiError::Login(
+                "登录回调请求超过大小限制".to_string(),
+            ));
+        }
+        let mut chunk = [0u8; 2048];
         let length = stream
-            .read(&mut buffer)
+            .read(&mut chunk)
             .await
             .map_err(|error| DevEcoApiError::Login(format!("读取登录回调失败: {error}")))?;
-        let request = String::from_utf8_lossy(&buffer[..length]);
-        let target = request
-            .lines()
-            .next()
-            .and_then(|line| line.split_whitespace().nth(1))
-            .ok_or_else(|| DevEcoApiError::Login("登录回调请求无效".to_string()))?;
-        let query = target.split_once('?').map_or("", |(_, query)| query);
-        let result = LoginCallback::parse(query, &self.state);
-        let location = if result.is_ok() {
-            format!("{}/console/DevEcoCode/loginSuccess", self.base_url)
-        } else {
-            format!("{}/console/DevEcoCode/loginFailed", self.base_url)
-        };
-        let response = format!(
-            "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-        );
-        let _ = stream.write_all(response.as_bytes()).await;
-        result
+        if length == 0 {
+            return Err(DevEcoApiError::Login("登录回调连接提前关闭".to_string()));
+        }
+        bytes.extend_from_slice(&chunk[..length]);
+    };
+    let header_bytes = &bytes[..header_end];
+    let header_text = String::from_utf8_lossy(header_bytes);
+    let first_line = header_text
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let content_length = header_text
+        .lines()
+        .skip(1)
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.trim()
+                .eq_ignore_ascii_case("content-length")
+                .then(|| value.trim().parse::<usize>().ok())
+                .flatten()
+        })
+        .unwrap_or(0)
+        .min(MAX_REQUEST_BYTES);
+    let mut body = bytes[header_end + 4..].to_vec();
+    while body.len() < content_length {
+        let mut chunk = [0u8; 2048];
+        let length = stream
+            .read(&mut chunk)
+            .await
+            .map_err(|error| DevEcoApiError::Login(format!("读取登录表单失败: {error}")))?;
+        if length == 0 {
+            break;
+        }
+        body.extend_from_slice(&chunk[..length]);
     }
+    body.truncate(content_length);
+    Ok(HttpRequest { first_line, body })
+}
+
+fn find_header_end(bytes: &[u8]) -> Option<usize> {
+    bytes.windows(4).position(|window| window == b"\r\n\r\n")
+}
+
+fn has_field(form: &str, name: &str) -> bool {
+    form_urlencoded::parse(form.as_bytes()).any(|(key, _)| key == name)
+}
+
+async fn write_response(
+    stream: &mut tokio::net::TcpStream,
+    status: &str,
+    location: Option<&str>,
+    body: &[u8],
+) {
+    let mut response = format!(
+        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n",
+        body.len()
+    );
+    if let Some(location) = location {
+        response.push_str(&format!("Location: {location}\r\n"));
+    }
+    response.push_str("\r\n");
+    let _ = stream.write_all(response.as_bytes()).await;
+    let _ = stream.write_all(body).await;
 }
