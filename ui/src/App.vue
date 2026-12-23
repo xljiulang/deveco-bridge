@@ -74,7 +74,7 @@ watch(
 </script>
 
 <template>
-  <AppContextMenu />
+  <AppContextMenu @error="app.reportError" />
   <div
     class="shell"
     :inert="Boolean(app.pendingRemoval)"

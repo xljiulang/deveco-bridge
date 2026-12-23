@@ -47,6 +47,7 @@ const menuItems: MenuItem[] = [
 ];
 
 const open = ref(false);
+const emit = defineEmits<{ error: [message: string] }>();
 const x = ref(0);
 const y = ref(0);
 const menu = ref<HTMLElement | null>(null);
@@ -182,6 +183,23 @@ async function copyText(text: string) {
   await writeText(text);
 }
 
+function actionErrorMessage(action: MenuAction): string {
+  switch (action) {
+    case "copy":
+      return "复制失败，请检查剪贴板权限";
+    case "cut":
+      return "剪切失败，请检查剪贴板权限";
+    case "paste":
+      return "粘贴失败，请检查剪贴板权限";
+    case "undo":
+      return "撤销失败，请重试";
+    case "redo":
+      return "重做失败，请重试";
+    case "selectAll":
+      return "全选失败，请重试";
+  }
+}
+
 async function execute(action: MenuAction) {
   const element = target.value;
   try {
@@ -239,6 +257,8 @@ async function execute(action: MenuAction) {
         }
         break;
     }
+  } catch {
+    emit("error", actionErrorMessage(action));
   } finally {
     close(true);
   }

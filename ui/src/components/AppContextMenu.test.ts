@@ -118,6 +118,28 @@ describe("AppContextMenu", () => {
     expect(document.activeElement).toBe(input);
   });
 
+  it("reports clipboard failures instead of throwing", async () => {
+    const input = document.createElement("input");
+    input.value = "hello world";
+    document.body.append(input);
+    input.focus();
+    input.setSelectionRange(0, 5);
+    const wrapper = mountMenu();
+    openContextMenu(input);
+    await flushPromises();
+    vi.mocked(writeText).mockRejectedValueOnce(new Error("denied"));
+
+    document.body
+      .querySelector<HTMLButtonElement>('[data-action="copy"]')
+      ?.click();
+    await flushPromises();
+
+    expect(wrapper.emitted("error")?.[0]).toEqual([
+      "复制失败，请检查剪贴板权限",
+    ]);
+    expect(document.body.querySelector('[role="menu"]')).toBeNull();
+  });
+
   it("renders an accessible 16px icon before every menu label", async () => {
     const input = document.createElement("input");
     input.value = "hello world";

@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
     accountConnected: false,
     baseUrl: "",
     dismissError: vi.fn(),
+    reportError: vi.fn(),
     clearNotice: vi.fn(),
     cancelRemoveAccount: vi.fn(),
     confirmRemoveAccount: vi.fn(),

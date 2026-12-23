@@ -8,6 +8,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 
 type SessionExpiredListener = Arc<dyn Fn() + Send + Sync>;
+const CLEANUP_PERSISTENCE_WARNING: &str = "失效账号记录未能清除，请检查账号文件权限";
 
 struct RuntimeState {
     book: AccountBook,
@@ -33,7 +34,7 @@ impl AccountManager {
     }
 
     pub fn with_store(store: AccountStore) -> Self {
-        let (book, status, cleaned) = match store.load_book() {
+        let (book, mut status, cleaned) = match store.load_book() {
             Ok(mut book) => {
                 let before = book.accounts.len();
                 book.accounts
@@ -66,8 +67,16 @@ impl AccountManager {
                 false,
             ),
         };
-        if cleaned {
-            let _ = store.save_book(&book);
+        if cleaned && store.save_book(&book).is_err() {
+            if status.state == AccountState::Connected {
+                status.error = Some(CLEANUP_PERSISTENCE_WARNING.to_string());
+            } else {
+                status = AccountStatus {
+                    state: AccountState::Failed,
+                    error: Some(CLEANUP_PERSISTENCE_WARNING.to_string()),
+                    ..AccountStatus::default()
+                };
+            }
         }
         Self {
             store,
@@ -421,20 +430,6 @@ impl AccountManager {
         Ok(refreshed.access_token)
     }
 
-    pub fn mark_expired(&self, message: impl Into<String>) {
-        let active_user_name = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .book
-            .active_user_name
-            .clone();
-        let Some(active_user_name) = active_user_name else {
-            return;
-        };
-        self.mark_expired_for(&active_user_name, message);
-    }
-
     pub fn mark_expired_for(&self, user_name: &str, message: impl Into<String>) {
         {
             let mut runtime = self
@@ -452,12 +447,15 @@ impl AccountManager {
                 .accounts
                 .retain(|account| !account.user_name.eq_ignore_ascii_case(&active_user_name));
             runtime.book.active_user_name = None;
-            let _ = self.store.save_book(&runtime.book);
+            let error = match self.store.save_book(&runtime.book) {
+                Ok(()) => message.into(),
+                Err(_) => format!("{}；{CLEANUP_PERSISTENCE_WARNING}", message.into()),
+            };
             runtime.status = AccountStatus {
                 state: AccountState::Expired,
                 user_name: None,
                 display_name: None,
-                error: Some(message.into()),
+                error: Some(error),
                 expires_at: None,
             };
         }
@@ -584,5 +582,42 @@ mod tests {
         let stored = AccountStore::new(&path).load_book().unwrap();
         assert_eq!(stored.accounts.len(), 1);
         assert!(stored.active_user_name.is_none());
+    }
+
+    #[test]
+    fn expired_cleanup_reports_persistence_failure() {
+        let temp = tempfile::tempdir().unwrap();
+        let directory = temp.path().join("accounts");
+        let path = directory.join("accounts.bin");
+        let book = AccountBook {
+            version: 1,
+            active_user_name: Some("alice".to_string()),
+            accounts: vec![StoredAccount {
+                user_id: "id-alice".to_string(),
+                user_name: "alice".to_string(),
+                access_token: "a-token".to_string(),
+                refresh_token: "a-refresh".to_string(),
+                jwt_token: "a-jwt".to_string(),
+                expires_at: i64::MAX,
+                is_real_name: true,
+                last_login_at: 1,
+            }],
+        };
+        std::fs::create_dir_all(&directory).unwrap();
+        AccountStore::new(&path).save_book(&book).unwrap();
+        let manager = AccountManager::with_store(AccountStore::new(&path));
+
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_dir(&directory).unwrap();
+        std::fs::write(&directory, b"blocked").unwrap();
+
+        manager.mark_expired_for("alice", "revoked");
+
+        assert!(manager.accounts().is_empty());
+        assert!(manager
+            .status()
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains(CLEANUP_PERSISTENCE_WARNING)));
     }
 }

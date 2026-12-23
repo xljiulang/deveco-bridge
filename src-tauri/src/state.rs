@@ -5,7 +5,6 @@ use deveco_bridge::lifecycle::AppLifecycleMutex;
 use deveco_bridge::logging::Logger;
 use deveco_bridge::settings::{Settings, SettingsStore};
 use serde::Serialize;
-use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Serialize)]
@@ -49,6 +48,92 @@ impl SessionTransitionGate {
     }
 }
 
+struct LoginInner {
+    in_progress: bool,
+    generation: u64,
+    cancel: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
+pub struct LoginTicket {
+    pub generation: u64,
+    pub cancel: tokio::sync::oneshot::Receiver<()>,
+}
+
+pub struct LoginState {
+    inner: tokio::sync::Mutex<LoginInner>,
+}
+
+impl Default for LoginState {
+    fn default() -> Self {
+        Self {
+            inner: tokio::sync::Mutex::new(LoginInner {
+                in_progress: false,
+                generation: 0,
+                cancel: None,
+            }),
+        }
+    }
+}
+
+impl LoginState {
+    pub async fn try_begin(&self) -> Option<LoginTicket> {
+        let mut inner = self.inner.lock().await;
+        if inner.in_progress {
+            return None;
+        }
+        inner.in_progress = true;
+        inner.generation = inner.generation.wrapping_add(1);
+        let (cancel, receiver) = tokio::sync::oneshot::channel();
+        inner.cancel = Some(cancel);
+        Some(LoginTicket {
+            generation: inner.generation,
+            cancel: receiver,
+        })
+    }
+
+    pub async fn in_progress(&self) -> bool {
+        self.inner.lock().await.in_progress
+    }
+
+    pub async fn is_current(&self, generation: u64) -> bool {
+        let inner = self.inner.lock().await;
+        inner.in_progress && inner.generation == generation
+    }
+
+    pub async fn finish(&self, generation: u64) -> bool {
+        let mut inner = self.inner.lock().await;
+        if !inner.in_progress || inner.generation != generation {
+            return false;
+        }
+        inner.in_progress = false;
+        inner.cancel = None;
+        true
+    }
+
+    pub async fn finish_with<T>(&self, generation: u64, action: impl FnOnce() -> T) -> Option<T> {
+        let mut inner = self.inner.lock().await;
+        if !inner.in_progress || inner.generation != generation {
+            return None;
+        }
+        inner.in_progress = false;
+        inner.cancel = None;
+        Some(action())
+    }
+
+    pub async fn cancel(&self) -> bool {
+        let mut inner = self.inner.lock().await;
+        if !inner.in_progress {
+            return false;
+        }
+        inner.in_progress = false;
+        inner.generation = inner.generation.wrapping_add(1);
+        if let Some(cancel) = inner.cancel.take() {
+            let _ = cancel.send(());
+        }
+        true
+    }
+}
+
 pub struct DesktopState {
     pub account: Arc<AccountManager>,
     pub client: DevEcoClient,
@@ -58,9 +143,7 @@ pub struct DesktopState {
     pub gateway_error: tokio::sync::Mutex<Option<String>>,
     pub catalog: tokio::sync::RwLock<ModelCatalog>,
     pub quota: tokio::sync::RwLock<Option<QuotaSnapshot>>,
-    pub login_in_progress: AtomicBool,
-    pub login_generation: AtomicU64,
-    pub login_cancel: tokio::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    pub login: LoginState,
     pub session_transition: SessionTransitionGate,
     _lifecycle_mutex: AppLifecycleMutex,
 }
@@ -99,9 +182,7 @@ impl DesktopState {
                 .to_string(),
             models: self.catalog.read().await.models.clone(),
             quota,
-            login_in_progress: self
-                .login_in_progress
-                .load(std::sync::atomic::Ordering::SeqCst),
+            login_in_progress: self.login.in_progress().await,
         }
     }
 
@@ -152,9 +233,7 @@ pub fn initialize_state(lifecycle_mutex: AppLifecycleMutex) -> Result<Arc<Deskto
         gateway_error: tokio::sync::Mutex::new(None),
         catalog: tokio::sync::RwLock::new(catalog),
         quota: tokio::sync::RwLock::new(None),
-        login_in_progress: AtomicBool::new(false),
-        login_generation: AtomicU64::new(0),
-        login_cancel: tokio::sync::Mutex::new(None),
+        login: LoginState::default(),
         session_transition: SessionTransitionGate::default(),
         _lifecycle_mutex: lifecycle_mutex,
     });
@@ -164,7 +243,7 @@ pub fn initialize_state(lifecycle_mutex: AppLifecycleMutex) -> Result<Arc<Deskto
 
 #[cfg(test)]
 mod tests {
-    use super::SessionTransitionGate;
+    use super::{LoginState, LoginTicket, SessionTransitionGate};
     use std::sync::Arc;
     use tokio::sync::{mpsc, oneshot};
 
@@ -204,5 +283,37 @@ mod tests {
         assert_eq!(first.await.unwrap(), "first");
         assert_eq!(entered_rx.recv().await, Some("second"));
         assert_eq!(second.await.unwrap(), "second");
+    }
+
+    #[tokio::test]
+    async fn login_state_serializes_cancel_and_stale_finishes() {
+        let state = LoginState::default();
+        let LoginTicket {
+            generation: first_generation,
+            cancel: first_cancel,
+        } = state.try_begin().await.expect("first login should start");
+        assert!(state.try_begin().await.is_none());
+
+        assert!(state.cancel().await);
+        assert!(first_cancel.await.is_ok());
+        assert!(!state.is_current(first_generation).await);
+        assert!(!state.finish(first_generation).await);
+
+        let second = state.try_begin().await.expect("second login should start");
+        assert!(second.generation > first_generation);
+        assert!(!state.finish(first_generation).await);
+        assert!(state.finish(second.generation).await);
+        assert!(!state.in_progress().await);
+    }
+
+    #[tokio::test]
+    async fn login_finish_with_runs_only_for_the_current_login() {
+        let state = LoginState::default();
+        let first = state.try_begin().await.unwrap();
+        assert!(state.cancel().await);
+        assert!(state.finish_with(first.generation, || 1).await.is_none());
+
+        let second = state.try_begin().await.unwrap();
+        assert_eq!(state.finish_with(second.generation, || 2).await, Some(2));
     }
 }

@@ -8,7 +8,6 @@ use deveco_bridge::http_trace::{HttpTraceStore, HttpTraceSummary};
 use deveco_bridge::logging::LogEntry;
 use deveco_bridge::settings::Settings;
 use serde::Serialize;
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -111,31 +110,43 @@ pub async fn start_login(
     app: AppHandle,
     state: State<'_, Arc<DesktopState>>,
 ) -> Result<AccountStatus, CommandError> {
-    if state.login_in_progress.swap(true, Ordering::SeqCst) {
+    let Some(ticket) = state.login.try_begin().await else {
         return Err(CommandError::new(
             "login_in_progress",
             "已有华为账号登录正在进行",
         ));
-    }
-    let generation = state.login_generation.fetch_add(1, Ordering::SeqCst) + 1;
-    let session = LoginSession::bind(state.client.base_url())
-        .await
-        .map_err(|error| {
-            state.login_in_progress.store(false, Ordering::SeqCst);
-            CommandError::new("login_start_failed", error.to_string())
-        })?;
+    };
+    let generation = ticket.generation;
+    let cancel_rx = ticket.cancel;
+    let session = match LoginSession::bind(state.client.base_url()).await {
+        Ok(session) => session,
+        Err(error) => {
+            state
+                .logger
+                .log("error", format!("启动华为登录失败: {error}"));
+            state.login.finish(generation).await;
+            return Err(CommandError::new(
+                "login_start_failed",
+                "无法绑定本机登录回调端口，请关闭占用端口的程序后重试",
+            ));
+        }
+    };
     let url = session.login_url();
-    tauri_plugin_opener::open_url(&url, None::<&str>).map_err(|error| {
-        state.login_in_progress.store(false, Ordering::SeqCst);
-        CommandError::new("browser_open_failed", error.to_string())
-    })?;
-    let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
-    *state.login_cancel.lock().await = Some(cancel_tx);
+    if let Err(error) = tauri_plugin_opener::open_url(&url, None::<&str>) {
+        state
+            .logger
+            .log("error", format!("打开华为登录浏览器失败: {error}"));
+        state.login.finish(generation).await;
+        return Err(CommandError::new(
+            "browser_open_failed",
+            "无法打开系统浏览器，请检查默认浏览器设置",
+        ));
+    }
     let state_for_task = Arc::clone(state.inner());
     tauri::async_runtime::spawn(async move {
         let outcome = match wait_for_login_callback(session, cancel_rx, LOGIN_TIMEOUT).await {
             LoginWaitOutcome::Callback(callback) => {
-                if state_for_task.login_generation.load(Ordering::SeqCst) != generation {
+                if !state_for_task.login.is_current(generation).await {
                     LoginOutcome::Cancelled
                 } else {
                     match complete_login(&callback.temp_token, &state_for_task, generation).await {
@@ -166,23 +177,22 @@ pub async fn start_login(
                 }
             }
         };
-        if state_for_task.login_generation.load(Ordering::SeqCst) != generation {
-            return;
+        let account = Arc::clone(&state_for_task.account);
+        let finished = state_for_task
+            .login
+            .finish_with(generation, move || match outcome {
+                LoginOutcome::Success => {}
+                LoginOutcome::Cancelled => {
+                    account.reset_login_state();
+                }
+                LoginOutcome::Failed(message) => {
+                    account.set_error(message);
+                }
+            })
+            .await;
+        if finished.is_some() {
+            let _ = app.emit("deveco-bridge://snapshot", ());
         }
-        state_for_task
-            .login_in_progress
-            .store(false, Ordering::SeqCst);
-        *state_for_task.login_cancel.lock().await = None;
-        match outcome {
-            LoginOutcome::Success => {}
-            LoginOutcome::Cancelled => {
-                state_for_task.account.reset_login_state();
-            }
-            LoginOutcome::Failed(message) => {
-                state_for_task.account.set_error(message);
-            }
-        }
-        let _ = app.emit("deveco-bridge://snapshot", ());
     });
     Ok(AccountStatus {
         state: deveco_bridge::account::AccountState::SigningIn,
@@ -223,7 +233,7 @@ async fn complete_login(
     state
         .session_transition
         .run(|| async {
-            if state.login_generation.load(Ordering::SeqCst) != generation {
+            if !state.login.is_current(generation).await {
                 return Err("已取消华为账号登录".to_string());
             }
             let login = state
@@ -231,7 +241,7 @@ async fn complete_login(
                 .login_from_temp_token(temp_token)
                 .await
                 .map_err(|error| error.to_string())?;
-            if state.login_generation.load(Ordering::SeqCst) != generation {
+            if !state.login.is_current(generation).await {
                 return Err("已取消华为账号登录".to_string());
             }
             state
@@ -251,12 +261,10 @@ pub async fn cancel_login(
     app: AppHandle,
     state: State<'_, Arc<DesktopState>>,
 ) -> Result<AccountStatus, CommandError> {
-    state.login_generation.fetch_add(1, Ordering::SeqCst);
-    state.login_in_progress.store(false, Ordering::SeqCst);
-    if let Some(cancel) = state.login_cancel.lock().await.take() {
-        let _ = cancel.send(());
+    let cancelled = state.login.cancel().await;
+    if cancelled {
+        state.account.reset_login_state();
     }
-    state.account.reset_login_state();
     let _ = app.emit("deveco-bridge://snapshot", ());
     Ok(state.account.status())
 }
@@ -301,6 +309,9 @@ pub(crate) async fn refresh_account_data(state: &DesktopState) {
     .await;
     match models {
         Ok(catalog) => {
+            if !account_is_current(state, &user_name) {
+                return;
+            }
             *state.catalog.write().await = catalog.clone();
             if let Some(gateway) = state.gateway.lock().await.clone() {
                 gateway.update_catalog(catalog).await;
@@ -343,6 +354,9 @@ pub(crate) async fn refresh_account_data(state: &DesktopState) {
     .await;
     match quota {
         Ok(quota) => {
+            if !account_is_current(state, &user_name) {
+                return;
+            }
             *state.quota.write().await = Some(quota);
             state.logger.log("info", "额度已刷新");
         }
@@ -396,6 +410,18 @@ fn active_user_name(state: &DesktopState) -> Result<String, AccountError> {
         .status()
         .user_name
         .ok_or(AccountError::NoActiveAccount)
+}
+
+fn status_is_current_account(status: &AccountStatus, user_name: &str) -> bool {
+    status.state == deveco_bridge::account::AccountState::Connected
+        && status
+            .user_name
+            .as_deref()
+            .is_some_and(|active| active.eq_ignore_ascii_case(user_name))
+}
+
+fn account_is_current(state: &DesktopState, user_name: &str) -> bool {
+    status_is_current_account(&state.account.status(), user_name)
 }
 
 async fn record_session_error(state: &DesktopState, error: &AccountError, user_name: Option<&str>) {
@@ -548,6 +574,10 @@ pub async fn refresh_quota(
             return Err(CommandError::new("quota_failed", error.user_message()));
         }
     };
+    if !account_is_current(&state, &user_name) {
+        let _ = app.emit("deveco-bridge://snapshot", ());
+        return Ok(state.snapshot().await);
+    }
     *state.quota.write().await = Some(quota);
     let _ = app.emit("deveco-bridge://snapshot", ());
     Ok(state.snapshot().await)
@@ -650,5 +680,23 @@ mod tests {
         cancel_tx.send(()).unwrap();
 
         assert!(matches!(task.await.unwrap(), LoginWaitOutcome::Cancelled));
+    }
+
+    #[test]
+    fn account_owner_guard_requires_connected_matching_account() {
+        let connected = AccountStatus {
+            state: deveco_bridge::account::AccountState::Connected,
+            user_name: Some("alice".to_string()),
+            ..AccountStatus::default()
+        };
+        let expired = AccountStatus {
+            state: deveco_bridge::account::AccountState::Expired,
+            user_name: Some("alice".to_string()),
+            ..AccountStatus::default()
+        };
+
+        assert!(status_is_current_account(&connected, "ALICE"));
+        assert!(!status_is_current_account(&connected, "bob"));
+        assert!(!status_is_current_account(&expired, "alice"));
     }
 }

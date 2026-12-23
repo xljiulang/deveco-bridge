@@ -244,6 +244,18 @@ describe("useDesktopApp", () => {
     wrapper.unmount();
   });
 
+  it("clears a snapshot request error after a later successful refresh", async () => {
+    mocks.getSnapshot.mockRejectedValueOnce(new Error("IPC 失败"));
+    const wrapper = mount(Harness);
+    await flushPromises();
+    const app = (wrapper.vm as unknown as { app: ReturnType<typeof useDesktopApp> }).app;
+
+    expect(app.error).toBe("IPC 失败");
+    await app.refresh();
+    expect(app.error).toBeNull();
+    wrapper.unmount();
+  });
+
   it("keeps a local error when a later snapshot has no backend error", async () => {
     mocks.getSnapshot.mockResolvedValueOnce(
       snapshot({
@@ -263,6 +275,18 @@ describe("useDesktopApp", () => {
     await app.refresh();
 
     expect(app.error).toBe("监听端口必须在 1 到 65535 之间");
+    wrapper.unmount();
+  });
+
+  it("surfaces component errors without treating them as snapshot state", async () => {
+    const wrapper = mount(Harness);
+    await flushPromises();
+    const app = (wrapper.vm as unknown as { app: ReturnType<typeof useDesktopApp> }).app;
+
+    app.reportError("复制失败，请检查剪贴板权限");
+    await app.refresh();
+
+    expect(app.error).toBe("复制失败，请检查剪贴板权限");
     wrapper.unmount();
   });
 

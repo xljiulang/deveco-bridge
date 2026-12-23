@@ -60,6 +60,7 @@ export function useDesktopApp() {
   let logTimer: number | undefined;
   let quotaTimer: number | undefined;
   let lastSnapshotError: string | null = null;
+  let refreshError: string | null = null;
   let logLoadError: string | null = null;
   let httpTraceLoadError: string | null = null;
   let settingsHydrated = false;
@@ -139,6 +140,10 @@ export function useDesktopApp() {
         settingsHydrated = true;
       }
       const nextSnapshotError = next.gateway.error ?? next.account.error ?? null;
+      if (refreshError && error.value === refreshError) {
+        error.value = nextSnapshotError;
+      }
+      refreshError = null;
       if (lastSnapshotError && error.value === lastSnapshotError) {
         error.value = nextSnapshotError;
       } else if (nextSnapshotError) {
@@ -147,13 +152,15 @@ export function useDesktopApp() {
       lastSnapshotError = nextSnapshotError;
     } catch (cause) {
       if (generation !== refreshGeneration) return;
-      error.value = formatError(cause);
+      refreshError = formatError(cause);
+      error.value = refreshError;
     }
   }
 
   async function dismissError() {
     refreshGeneration += 1;
     lastSnapshotError = null;
+    refreshError = null;
     logLoadError = null;
     httpTraceLoadError = null;
     error.value = null;
@@ -168,6 +175,10 @@ export function useDesktopApp() {
     if (noticeTimer) window.clearTimeout(noticeTimer);
     noticeTimer = undefined;
     notice.value = null;
+  }
+
+  function reportError(message: string) {
+    error.value = message;
   }
 
   function showNotice(message: string) {
@@ -480,6 +491,7 @@ export function useDesktopApp() {
     openAbout,
     refresh,
     dismissError,
+    reportError,
     clearNotice,
   });
 }

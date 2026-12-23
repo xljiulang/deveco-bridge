@@ -62,7 +62,7 @@ fn dismiss_error_clears_account_error_without_changing_state() {
     manager
         .complete_login(login_result("alice", "a-token", i64::MAX))
         .unwrap();
-    manager.mark_expired("令牌已失效");
+    manager.mark_expired_for("alice", "令牌已失效");
     assert_eq!(manager.status().error.as_deref(), Some("令牌已失效"));
 
     let status = manager.dismiss_error();
@@ -310,7 +310,7 @@ fn expiring_one_account_clears_only_that_record_and_notifies_listener() {
         notifications_for_listener.fetch_add(1, Ordering::SeqCst);
     });
 
-    manager.mark_expired("revoked");
+    manager.mark_expired_for("alice", "revoked");
 
     assert_eq!(notifications.load(Ordering::SeqCst), 1);
     let status = manager.status();
