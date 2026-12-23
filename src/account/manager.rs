@@ -5,7 +5,9 @@ use super::store::{state_for, AccountBook, AccountStore};
 use super::{AccountError, ACCESS_TOKEN_REFRESH_LEEWAY_MS};
 use chrono::Utc;
 use std::future::Future;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+
+type SessionExpiredListener = Arc<dyn Fn() + Send + Sync>;
 
 struct RuntimeState {
     book: AccountBook,
@@ -16,6 +18,7 @@ pub struct AccountManager {
     store: AccountStore,
     state: Mutex<RuntimeState>,
     refresh_lock: tokio::sync::Mutex<()>,
+    session_expired_listener: Mutex<Option<SessionExpiredListener>>,
 }
 
 impl AccountManager {
@@ -46,7 +49,15 @@ impl AccountManager {
             store,
             state: Mutex::new(RuntimeState { book, status }),
             refresh_lock: tokio::sync::Mutex::new(()),
+            session_expired_listener: Mutex::new(None),
         }
+    }
+
+    pub fn set_session_expired_listener(&self, listener: impl Fn() + Send + Sync + 'static) {
+        *self
+            .session_expired_listener
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::new(listener));
     }
 
     pub fn complete_login(&self, login: LoginResult) -> Result<AccountStatus, AccountError> {
@@ -271,19 +282,44 @@ impl AccountManager {
     }
 
     pub fn mark_expired(&self, message: impl Into<String>) {
-        let mut runtime = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let user_name = runtime.book.active_user_name.clone();
-        let display_name = user_name.clone();
-        runtime.status = AccountStatus {
-            state: AccountState::Expired,
-            user_name,
-            display_name,
-            error: Some(message.into()),
-            expires_at: None,
+        let changed = {
+            let mut runtime = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut changed = false;
+            if let Some(active_user_name) = runtime.book.active_user_name.take() {
+                runtime
+                    .book
+                    .accounts
+                    .retain(|account| !account.user_name.eq_ignore_ascii_case(&active_user_name));
+                let _ = self.store.save_book(&runtime.book);
+                changed = true;
+            }
+            let next_status = AccountStatus {
+                state: AccountState::Expired,
+                user_name: None,
+                display_name: None,
+                error: Some(message.into()),
+                expires_at: None,
+            };
+            if runtime.status != next_status {
+                runtime.status = next_status;
+                changed = true;
+            }
+            changed
         };
+        if !changed {
+            return;
+        }
+        let listener = self
+            .session_expired_listener
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        if let Some(listener) = listener {
+            listener();
+        }
     }
 
     fn remember_refresh_error(&self, error: &AccountError) {

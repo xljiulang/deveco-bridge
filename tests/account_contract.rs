@@ -186,7 +186,8 @@ fn refresh_errors_classify_only_rejected_credentials_as_terminal() {
 #[tokio::test]
 async fn terminal_refresh_error_marks_account_expired() {
     let temp = tempfile::tempdir().unwrap();
-    let manager = AccountManager::with_store(AccountStore::new(temp.path().join("accounts.bin")));
+    let path = temp.path().join("accounts.bin");
+    let manager = AccountManager::with_store(AccountStore::new(&path));
     manager
         .complete_login(login_result("alice", "expired", 0))
         .unwrap();
@@ -199,8 +200,17 @@ async fn terminal_refresh_error_marks_account_expired() {
         .unwrap_err();
 
     assert!(matches!(error, AccountError::SessionExpired(_)));
-    assert_eq!(manager.status().state, AccountState::Expired);
-    assert!(manager.access_token_for("alice").is_some());
+    let status = manager.status();
+    assert_eq!(status.state, AccountState::Expired);
+    assert_eq!(status.user_name, None);
+    assert_eq!(status.display_name, None);
+    assert!(status.error.is_some());
+    assert!(manager.accounts().is_empty());
+    assert!(manager.access_token_for("alice").is_none());
+
+    let reloaded = AccountManager::with_store(AccountStore::new(&path));
+    assert!(reloaded.accounts().is_empty());
+    assert_eq!(reloaded.status().state, AccountState::SignedOut);
 }
 
 #[tokio::test]
@@ -248,7 +258,48 @@ async fn missing_jwt_is_terminal_without_calling_refresh() {
 
     assert!(matches!(error, AccountError::SessionExpired(_)));
     assert_eq!(calls.load(Ordering::SeqCst), 0);
-    assert_eq!(manager.status().state, AccountState::Expired);
+    let status = manager.status();
+    assert_eq!(status.state, AccountState::Expired);
+    assert_eq!(status.user_name, None);
+    assert!(manager.accounts().is_empty());
+}
+
+#[test]
+fn expiring_one_account_clears_only_that_record_and_notifies_listener() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("accounts.bin");
+    let manager = AccountManager::with_store(AccountStore::new(&path));
+    manager
+        .complete_login(login_result("alice", "a-token", i64::MAX))
+        .unwrap();
+    manager
+        .complete_login(login_result("bob", "b-token", i64::MAX))
+        .unwrap();
+    manager.activate_account("alice").unwrap();
+    let notifications = Arc::new(AtomicUsize::new(0));
+    let notifications_for_listener = Arc::clone(&notifications);
+    manager.set_session_expired_listener(move || {
+        notifications_for_listener.fetch_add(1, Ordering::SeqCst);
+    });
+
+    manager.mark_expired("revoked");
+
+    assert_eq!(notifications.load(Ordering::SeqCst), 1);
+    let status = manager.status();
+    assert_eq!(status.state, AccountState::Expired);
+    assert_eq!(status.user_name, None);
+    assert_eq!(status.display_name, None);
+    assert_eq!(status.error.as_deref(), Some("revoked"));
+    let accounts = manager.accounts();
+    assert_eq!(accounts.len(), 1);
+    assert_eq!(accounts[0].user_name, "bob");
+    assert!(!accounts[0].active);
+
+    let reloaded = AccountManager::with_store(AccountStore::new(&path));
+    let reloaded_accounts = reloaded.accounts();
+    assert_eq!(reloaded_accounts.len(), 1);
+    assert_eq!(reloaded_accounts[0].user_name, "bob");
+    assert_eq!(reloaded.status().state, AccountState::SignedOut);
 }
 
 #[tokio::test]

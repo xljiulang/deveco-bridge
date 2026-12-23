@@ -31,6 +31,18 @@ pub fn run() {
             }
             tray::setup(app)?;
             let state = state::initialize_state(lifecycle_mutex)?;
+            let state_weak = std::sync::Arc::downgrade(&state);
+            let app_handle_for_expiry = app.handle().clone();
+            state.account.set_session_expired_listener(move || {
+                let Some(state) = state_weak.upgrade() else {
+                    return;
+                };
+                let app_handle = app_handle_for_expiry.clone();
+                tauri::async_runtime::spawn(async move {
+                    *state.quota.write().await = None;
+                    let _ = app_handle.emit("deveco-bridge://snapshot", ());
+                });
+            });
             app.manage(state.clone());
             let app_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {

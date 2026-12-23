@@ -499,6 +499,8 @@ async fn rejected_refresh_token_marks_account_expired() {
 
     assert_eq!(response.status(), 401);
     assert_eq!(accounts.status().state, AccountState::Expired);
+    assert!(accounts.accounts().is_empty());
+    assert!(accounts.access_token_for("alice").is_none());
     gateway.stop().await;
 }
 
@@ -574,6 +576,8 @@ async fn second_rejected_access_token_marks_account_expired() {
 
     assert_eq!(response.status(), 401);
     assert_eq!(accounts.status().state, AccountState::Expired);
+    assert!(accounts.accounts().is_empty());
+    assert!(accounts.access_token_for("alice").is_none());
     gateway.stop().await;
 }
 

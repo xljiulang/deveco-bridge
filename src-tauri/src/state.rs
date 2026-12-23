@@ -1,4 +1,4 @@
-use deveco_bridge::account::{AccountManager, AccountStatus, SavedAccount};
+use deveco_bridge::account::{AccountManager, AccountState, AccountStatus, SavedAccount};
 use deveco_bridge::deveco_api::{DevEcoClient, ModelCatalog, ModelSummary, QuotaSnapshot};
 use deveco_bridge::gateway::{GatewayConfig, GatewayHandle};
 use deveco_bridge::lifecycle::AppLifecycleMutex;
@@ -67,6 +67,12 @@ impl DesktopState {
     pub async fn snapshot(&self) -> AppSnapshot {
         let settings = self.settings.load().unwrap_or_default();
         let gateway = self.gateway.lock().await.clone();
+        let account = self.account.status();
+        let quota = if account.state == AccountState::Connected {
+            self.quota.read().await.clone()
+        } else {
+            None
+        };
         let port = gateway
             .as_ref()
             .map_or(settings.local_port, |gateway| gateway.port());
@@ -74,7 +80,7 @@ impl DesktopState {
             .as_ref()
             .map(|_| format!("http://127.0.0.1:{port}/v1"));
         AppSnapshot {
-            account: self.account.status(),
+            account,
             accounts: self.account.accounts(),
             gateway: GatewaySnapshot {
                 listening: gateway.is_some(),
@@ -90,7 +96,7 @@ impl DesktopState {
                 .display()
                 .to_string(),
             models: self.catalog.read().await.models.clone(),
-            quota: self.quota.read().await.clone(),
+            quota,
             login_in_progress: self
                 .login_in_progress
                 .load(std::sync::atomic::Ordering::SeqCst),

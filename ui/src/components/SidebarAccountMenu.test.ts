@@ -135,6 +135,35 @@ describe("SidebarAccountMenu", () => {
     expect(document.body.querySelector(".saved-account-main .spin")).not.toBeNull();
     wrapper.unmount();
   });
+
+  it("shows the login prompt and expired status after clearing the account record", async () => {
+    const wrapper = mount(SidebarAccountMenu, {
+      attachTo: document.body,
+      props: {
+        app: {
+          accounts: [],
+          accountConnected: false,
+          accountBusy: null,
+          busy: false,
+          snapshot: { account: { state: "expired", displayName: null } },
+          statusLabel: "登录已过期",
+          login: vi.fn(),
+          switchAccount: vi.fn(),
+          signOut: vi.fn(),
+          requestRemoveAccount: vi.fn(),
+        } as never,
+      },
+    });
+
+    expect(wrapper.get(".account-trigger-copy strong").text()).toBe("登录华为账号");
+    expect(wrapper.get(".account-trigger-copy small").text()).toBe("登录已过期");
+    await wrapper.get(".account-trigger").trigger("click");
+    expect(document.body.querySelector(".account-popover")?.textContent).toContain(
+      "还没有已保存账号",
+    );
+
+    wrapper.unmount();
+  });
 });
 
 async function flushMicrotasks() {

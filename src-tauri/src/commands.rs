@@ -149,6 +149,7 @@ async fn complete_login(session: LoginSession, state: &DesktopState) -> Result<(
                 .complete_login(login)
                 .map_err(|error| error.to_string())?;
             state.logger.log("info", "华为账号登录成功");
+            *state.quota.write().await = None;
             refresh_account_data(state).await;
             Ok(())
         })
@@ -162,6 +163,7 @@ pub(crate) async fn refresh_account_data(state: &DesktopState) {
     let token = match acquire_access_token(state, false).await {
         Ok(token) => token,
         Err(error) => {
+            record_session_error(state, &error).await;
             state
                 .logger
                 .log("warn", format!("读取访问 Token 失败: {error}"));
@@ -194,7 +196,7 @@ pub(crate) async fn refresh_account_data(state: &DesktopState) {
             state.logger.log("info", "模型目录已刷新");
         }
         Err(error) => {
-            record_session_error(state, &error);
+            record_session_error(state, &error).await;
             state
                 .logger
                 .log("warn", format!("刷新模型目录失败: {error}"));
@@ -206,6 +208,7 @@ pub(crate) async fn refresh_account_data(state: &DesktopState) {
     let token = match acquire_access_token(state, false).await {
         Ok(token) => token,
         Err(error) => {
+            record_session_error(state, &error).await;
             state
                 .logger
                 .log("warn", format!("读取访问 Token 失败: {error}"));
@@ -228,7 +231,7 @@ pub(crate) async fn refresh_account_data(state: &DesktopState) {
             state.logger.log("info", "额度已刷新");
         }
         Err(error) => {
-            record_session_error(state, &error);
+            record_session_error(state, &error).await;
             state.logger.log("warn", format!("刷新额度失败: {error}"));
         }
     }
@@ -250,9 +253,10 @@ async fn acquire_access_token(state: &DesktopState, force: bool) -> Result<Strin
     }
 }
 
-fn record_session_error(state: &DesktopState, error: &AccountError) {
+async fn record_session_error(state: &DesktopState, error: &AccountError) {
     if let AccountError::SessionExpired(_) = error {
         state.account.mark_expired(error.to_string());
+        *state.quota.write().await = None;
     }
 }
 
@@ -288,6 +292,7 @@ pub async fn activate_account(
                 .account
                 .activate_account(&user_name)
                 .map_err(|error| CommandError::new("account_switch_failed", error.to_string()))?;
+            *state.quota.write().await = None;
             refresh_account_data(&state).await;
             let _ = app.emit("deveco-bridge://snapshot", ());
             Ok(state.account.status())
@@ -308,6 +313,9 @@ pub async fn remove_account(
                 .account
                 .remove_account(&user_name)
                 .map_err(|error| CommandError::new("account_remove_failed", error.to_string()))?;
+            if state.account.status().state != deveco_bridge::account::AccountState::Connected {
+                *state.quota.write().await = None;
+            }
             let _ = app.emit("deveco-bridge://snapshot", ());
             Ok(())
         })
@@ -360,7 +368,7 @@ pub async fn refresh_quota(
     let token = match acquire_access_token(&state, false).await {
         Ok(token) => token,
         Err(error) => {
-            record_session_error(&state, &error);
+            record_session_error(&state, &error).await;
             let _ = app.emit("deveco-bridge://snapshot", ());
             return Err(CommandError::new("account_required", error.to_string()));
         }
@@ -378,7 +386,7 @@ pub async fn refresh_quota(
     {
         Ok(quota) => quota,
         Err(error) => {
-            record_session_error(&state, &error);
+            record_session_error(&state, &error).await;
             let _ = app.emit("deveco-bridge://snapshot", ());
             return Err(CommandError::new("quota_failed", error.to_string()));
         }
