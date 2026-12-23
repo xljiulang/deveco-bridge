@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { formatBytes, formatTokens, usagePercent } from "./format";
+import {
+  formatBytes,
+  formatTokens,
+  settingsEqual,
+  usagePercent,
+  validatePort,
+} from "./format";
 
 describe("format helpers", () => {
   it("formats the shared daily token pool", () => {
@@ -18,5 +24,21 @@ describe("format helpers", () => {
         remaining: 499_696_074,
       }),
     ).toBeCloseTo(0.0607852, 5);
+  });
+
+  it("validates gateway ports", () => {
+    expect(validatePort(11234)).toBeNull();
+    expect(validatePort(0)).toContain("1 到 65535");
+    expect(validatePort(70000)).toContain("1 到 65535");
+  });
+
+  it("compares persisted settings with the draft", () => {
+    const saved = {
+      localPort: 11234,
+      httpLogFilter: "abnormal" as const,
+      launchAtLogin: false,
+    };
+    expect(settingsEqual({ ...saved }, saved)).toBe(true);
+    expect(settingsEqual({ ...saved, localPort: 11235 }, saved)).toBe(false);
   });
 });

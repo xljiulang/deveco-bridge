@@ -103,6 +103,38 @@ describe("SidebarAccountMenu", () => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
+
+  it("shows a loading spinner for the account being switched", async () => {
+    const wrapper = mount(SidebarAccountMenu, {
+      attachTo: document.body,
+      props: {
+        app: {
+          accounts: [
+            {
+              userName: "alice",
+              displayName: "alice",
+              active: false,
+              lastLoginAt: 1,
+              expiresAt: 2,
+            },
+          ],
+          accountConnected: true,
+          accountBusy: "alice",
+          busy: false,
+          snapshot: { account: { displayName: "bob" } },
+          statusLabel: "在线",
+          login: vi.fn(),
+          switchAccount: vi.fn(),
+          signOut: vi.fn(),
+          requestRemoveAccount: vi.fn(),
+        } as never,
+      },
+    });
+
+    await wrapper.get(".account-trigger").trigger("click");
+    expect(document.body.querySelector(".saved-account-main .spin")).not.toBeNull();
+    wrapper.unmount();
+  });
 });
 
 async function flushMicrotasks() {

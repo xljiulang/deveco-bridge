@@ -56,6 +56,22 @@ fn saved_accounts_can_switch_and_be_removed() {
 }
 
 #[test]
+fn dismiss_error_clears_account_error_without_changing_state() {
+    let temp = tempfile::tempdir().unwrap();
+    let manager = AccountManager::with_store(AccountStore::new(temp.path().join("accounts.bin")));
+    manager
+        .complete_login(login_result("alice", "a-token", i64::MAX))
+        .unwrap();
+    manager.mark_expired("令牌已失效");
+    assert_eq!(manager.status().error.as_deref(), Some("令牌已失效"));
+
+    let status = manager.dismiss_error();
+
+    assert_eq!(status.state, AccountState::Expired);
+    assert_eq!(status.error, None);
+}
+
+#[test]
 fn logout_clears_active_session_but_preserves_saved_account() {
     let temp = tempfile::tempdir().unwrap();
     let manager = AccountManager::with_store(AccountStore::new(temp.path().join("accounts.bin")));

@@ -138,6 +138,16 @@ impl AccountManager {
             .clone()
     }
 
+    /// Clears the current account error without changing account state.
+    pub fn dismiss_error(&self) -> AccountStatus {
+        let mut runtime = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        runtime.status.error = None;
+        runtime.status.clone()
+    }
+
     pub fn accounts(&self) -> Vec<SavedAccount> {
         let runtime = self
             .state

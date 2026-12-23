@@ -36,6 +36,15 @@ pub async fn get_snapshot(
 }
 
 #[tauri::command]
+pub async fn dismiss_error(
+    state: State<'_, Arc<DesktopState>>,
+) -> Result<AppSnapshot, CommandError> {
+    state.account.dismiss_error();
+    *state.gateway_error.lock().await = None;
+    Ok(state.snapshot().await)
+}
+
+#[tauri::command]
 pub async fn save_settings(
     app: AppHandle,
     state: State<'_, Arc<DesktopState>>,
@@ -51,24 +60,34 @@ pub async fn save_settings(
             .await
             .map_err(|error| CommandError::new("gateway_rebind_failed", error))?;
     }
+    if let Err(message) = apply_autostart(&app, settings.launch_at_login) {
+        if previous.local_port != settings.local_port && state.gateway.lock().await.is_some() {
+            let _ = state.start_gateway(previous.local_port).await;
+        }
+        return Err(CommandError::new("autostart_failed", message));
+    }
     if let Err(message) = state.settings.save(&settings) {
         if previous.local_port != settings.local_port {
             let _ = state.start_gateway(previous.local_port).await;
         }
+        let _ = apply_autostart(&app, previous.launch_at_login);
         return Err(CommandError::new("settings_save_failed", message));
     }
     if let Some(gateway) = state.gateway.lock().await.clone() {
         gateway.set_trace_policy(settings.http_log_filter);
     }
-    use tauri_plugin_autostart::ManagerExt;
-    if settings.launch_at_login {
-        app.autolaunch()
-            .enable()
-            .map_err(|error| CommandError::new("autostart_failed", error.to_string()))?;
-    } else {
-        let _ = app.autolaunch().disable();
-    }
     Ok(state.snapshot().await)
+}
+
+fn apply_autostart(app: &AppHandle, enabled: bool) -> Result<(), String> {
+    use tauri_plugin_autostart::ManagerExt;
+    if enabled {
+        app.autolaunch().enable().map_err(|error| error.to_string())
+    } else {
+        app.autolaunch()
+            .disable()
+            .map_err(|error| error.to_string())
+    }
 }
 
 #[tauri::command]
@@ -117,18 +136,23 @@ async fn complete_login(session: LoginSession, state: &DesktopState) -> Result<(
         .wait_for_callback()
         .await
         .map_err(|error| error.to_string())?;
-    let login = state
-        .client
-        .login_from_temp_token(&temp_token)
-        .await
-        .map_err(|error| error.to_string())?;
     state
-        .account
-        .complete_login(login)
-        .map_err(|error| error.to_string())?;
-    state.logger.log("info", "华为账号登录成功");
-    refresh_account_data(state).await;
-    Ok(())
+        .session_transition
+        .run(|| async {
+            let login = state
+                .client
+                .login_from_temp_token(&temp_token)
+                .await
+                .map_err(|error| error.to_string())?;
+            state
+                .account
+                .complete_login(login)
+                .map_err(|error| error.to_string())?;
+            state.logger.log("info", "华为账号登录成功");
+            refresh_account_data(state).await;
+            Ok(())
+        })
+        .await
 }
 
 pub(crate) async fn refresh_account_data(state: &DesktopState) {
@@ -237,13 +261,18 @@ pub async fn logout(
     app: AppHandle,
     state: State<'_, Arc<DesktopState>>,
 ) -> Result<AccountStatus, CommandError> {
-    let status = state
-        .account
-        .logout()
-        .map_err(|error| CommandError::new("logout_failed", error.to_string()))?;
-    *state.quota.write().await = None;
-    let _ = app.emit("deveco-bridge://snapshot", ());
-    Ok(status)
+    state
+        .session_transition
+        .run(|| async {
+            let status = state
+                .account
+                .logout()
+                .map_err(|error| CommandError::new("logout_failed", error.to_string()))?;
+            *state.quota.write().await = None;
+            let _ = app.emit("deveco-bridge://snapshot", ());
+            Ok(status)
+        })
+        .await
 }
 
 #[tauri::command]
@@ -253,12 +282,17 @@ pub async fn activate_account(
     user_name: String,
 ) -> Result<AccountStatus, CommandError> {
     state
-        .account
-        .activate_account(&user_name)
-        .map_err(|error| CommandError::new("account_switch_failed", error.to_string()))?;
-    refresh_account_data(&state).await;
-    let _ = app.emit("deveco-bridge://snapshot", ());
-    Ok(state.account.status())
+        .session_transition
+        .run(|| async {
+            state
+                .account
+                .activate_account(&user_name)
+                .map_err(|error| CommandError::new("account_switch_failed", error.to_string()))?;
+            refresh_account_data(&state).await;
+            let _ = app.emit("deveco-bridge://snapshot", ());
+            Ok(state.account.status())
+        })
+        .await
 }
 
 #[tauri::command]
@@ -268,11 +302,16 @@ pub async fn remove_account(
     user_name: String,
 ) -> Result<(), CommandError> {
     state
-        .account
-        .remove_account(&user_name)
-        .map_err(|error| CommandError::new("account_remove_failed", error.to_string()))?;
-    let _ = app.emit("deveco-bridge://snapshot", ());
-    Ok(())
+        .session_transition
+        .run(|| async {
+            state
+                .account
+                .remove_account(&user_name)
+                .map_err(|error| CommandError::new("account_remove_failed", error.to_string()))?;
+            let _ = app.emit("deveco-bridge://snapshot", ());
+            Ok(())
+        })
+        .await
 }
 
 #[tauri::command]

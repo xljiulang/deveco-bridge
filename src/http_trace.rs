@@ -5,6 +5,8 @@ use crate::settings::HttpLogFilter;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 const MAX_TOTAL_BYTES: u64 = 1024 * 1024 * 1024;
@@ -23,8 +25,10 @@ pub struct HttpTraceRecord {
     pub result: String,
     pub request_headers: BTreeMap<String, String>,
     pub request_body: Vec<u8>,
+    pub request_truncated: bool,
     pub response_headers: BTreeMap<String, String>,
     pub response_body: Vec<u8>,
+    pub response_truncated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -54,11 +58,15 @@ pub struct HttpTracePaths {
 #[derive(Debug, Clone)]
 pub struct HttpTraceStore {
     root: PathBuf,
+    last_cleanup_ms: Arc<AtomicU64>,
 }
 
 impl HttpTraceStore {
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        Self {
+            root: root.into(),
+            last_cleanup_ms: Arc::new(AtomicU64::new(0)),
+        }
     }
 
     pub fn root(&self) -> &Path {
@@ -70,6 +78,7 @@ impl HttpTraceStore {
         record: &HttpTraceRecord,
         policy: HttpLogFilter,
     ) -> Result<Option<HttpTraceSummary>, String> {
+        let _ = self.cleanup_if_due();
         if policy == HttpLogFilter::Abnormal
             && record.status >= 200
             && record.status < 400
@@ -112,8 +121,8 @@ impl HttpTraceStore {
             stream: record.stream,
             request_bytes: record.request_body.len() as u64,
             response_bytes: record.response_body.len() as u64,
-            request_truncated: false,
-            response_truncated: false,
+            request_truncated: record.request_truncated,
+            response_truncated: record.response_truncated,
             result: record.result.clone(),
         };
         let meta = serde_json::to_vec_pretty(&summary).map_err(|error| error.to_string())?;
@@ -122,6 +131,7 @@ impl HttpTraceStore {
     }
 
     pub fn list(&self, limit: usize) -> Result<Vec<HttpTraceSummary>, String> {
+        let _ = self.cleanup_if_due();
         if !self.root.exists() {
             return Ok(Vec::new());
         }
@@ -176,6 +186,16 @@ impl HttpTraceStore {
             }
         }
         Ok(())
+    }
+
+    fn cleanup_if_due(&self) -> Result<(), String> {
+        let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
+        let last = self.last_cleanup_ms.load(Ordering::Relaxed);
+        if last != 0 && now.saturating_sub(last) < 60_000 {
+            return Ok(());
+        }
+        self.last_cleanup_ms.store(now, Ordering::Relaxed);
+        self.cleanup()
     }
 
     fn paths(&self, id: &str) -> Result<HttpTracePaths, String> {

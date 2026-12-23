@@ -3,8 +3,12 @@
 use chrono::Local;
 use serde::Serialize;
 use std::collections::VecDeque;
+use std::fs::{File, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+
+const DEFAULT_LOG_LIMIT_BYTES: u64 = 10 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct LogEntry {
@@ -16,35 +20,56 @@ pub struct LogEntry {
 pub struct Logger {
     capacity: usize,
     entries: Mutex<VecDeque<LogEntry>>,
-    file: Option<PathBuf>,
+    file: Mutex<Option<File>>,
+    path: Option<PathBuf>,
+    max_file_bytes: u64,
 }
 
 impl Logger {
     pub fn new(capacity: usize) -> Self {
         Self {
-            capacity,
+            capacity: capacity.max(1),
             entries: Mutex::new(VecDeque::new()),
-            file: None,
+            file: Mutex::new(None),
+            path: None,
+            max_file_bytes: DEFAULT_LOG_LIMIT_BYTES,
         }
     }
 
     pub fn with_file(capacity: usize, directory: impl AsRef<Path>) -> Self {
-        let directory = directory.as_ref();
-        let _ = std::fs::create_dir_all(directory);
-        Self {
-            capacity,
-            entries: Mutex::new(VecDeque::new()),
-            file: Some(directory.join("deveco-bridge.log")),
+        let mut logger = Self::new(capacity);
+        let path = directory.as_ref().join("deveco-bridge.log");
+        logger.path = Some(path.clone());
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
         }
+        *logger
+            .file
+            .get_mut()
+            .unwrap_or_else(|error| error.into_inner()) = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .ok();
+        logger
+    }
+
+    #[cfg(test)]
+    fn with_file_limit(capacity: usize, directory: impl AsRef<Path>, max_file_bytes: u64) -> Self {
+        let mut logger = Self::with_file(capacity, directory);
+        logger.max_file_bytes = max_file_bytes.max(1);
+        logger
     }
 
     pub fn log(&self, level: &str, message: impl Into<String>) {
+        let time = Local::now().to_rfc3339();
         let message = redact_secrets(&message.into());
         let entry = LogEntry {
-            time: Local::now().to_rfc3339(),
+            time: time.clone(),
             level: level.to_string(),
             message: message.clone(),
         };
+        self.write_file_entry(&format!("{time} [{level}] {message}"));
         {
             let mut entries = self
                 .entries
@@ -55,17 +80,6 @@ impl Logger {
             }
             entries.push_back(entry);
         }
-        if let Some(path) = &self.file {
-            let line = format!("{} [{}] {}\n", Local::now().to_rfc3339(), level, message);
-            use std::io::Write;
-            if let Ok(mut file) = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(path)
-            {
-                let _ = file.write_all(line.as_bytes());
-            }
-        }
     }
 
     pub fn recent(&self, limit: usize) -> Vec<LogEntry> {
@@ -75,6 +89,30 @@ impl Logger {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let skip = entries.len().saturating_sub(limit);
         entries.iter().skip(skip).cloned().collect()
+    }
+
+    fn write_file_entry(&self, line: &str) {
+        let Some(path) = self.path.as_ref() else {
+            return;
+        };
+        let Ok(mut file) = self.file.lock() else {
+            return;
+        };
+        let current_size = file
+            .as_ref()
+            .and_then(|file| file.metadata().ok())
+            .map(|metadata| metadata.len())
+            .unwrap_or(0);
+        if current_size.saturating_add(line.len() as u64 + 1) > self.max_file_bytes {
+            *file = None;
+            let rotated = path.with_extension("log.1");
+            let _ = std::fs::remove_file(&rotated);
+            let _ = std::fs::rename(path, &rotated);
+            *file = OpenOptions::new().create(true).append(true).open(path).ok();
+        }
+        if let Some(file) = file.as_mut() {
+            let _ = writeln!(file, "{line}");
+        }
     }
 }
 
@@ -148,5 +186,22 @@ mod tests {
 
         let text = std::fs::read_to_string(dir.path().join("deveco-bridge.log")).unwrap();
         assert!(text.contains("[info] application started"));
+    }
+
+    #[test]
+    fn file_sink_rotates_when_the_size_limit_is_reached() {
+        let dir = tempfile::tempdir().unwrap();
+        let logger = Logger::with_file_limit(8, dir.path(), 80);
+
+        logger.log("info", "first message that is reasonably long");
+        logger.log("info", "second message that forces rotation");
+
+        assert!(dir.path().join("deveco-bridge.log").is_file());
+        assert!(dir.path().join("deveco-bridge.log.1").is_file());
+        assert!(
+            std::fs::read_to_string(dir.path().join("deveco-bridge.log.1"))
+                .unwrap()
+                .contains("first message")
+        );
     }
 }

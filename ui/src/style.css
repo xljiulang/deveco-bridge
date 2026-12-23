@@ -118,6 +118,7 @@ code {
 .brand { display: flex; align-items: center; gap: 11px; padding: 4px 8px 24px; }
 .brand-mark {
   display: grid; width: 35px; height: 35px; place-items: center; border-radius: 11px;
+  object-fit: cover;
   background: linear-gradient(145deg, #63c2ff, #346bea); color: #07131e;
   font-size: 19px; font-weight: 850; box-shadow: 0 8px 22px rgba(52,107,234,.25);
 }
@@ -285,6 +286,77 @@ input, select {
 .level.warn { color: var(--warning); }
 .clickable { width: 100%; justify-content: stretch; border: 0; border-radius: 0; background: transparent; color: var(--text); font-weight: 500; text-align: left; }
 .empty-table { padding: 24px 14px; text-align: center; }
+
+button.ghost { border-color: transparent; background: transparent; color: var(--muted-strong); }
+button.ghost:hover:not(:disabled) { border-color: var(--line); background: var(--panel-raised); color: var(--text); }
+.badge.danger { border-color: rgba(255,107,120,.35); background: var(--danger-soft); color: #ffc0c5; }
+.badge.mono { font-family: "Cascadia Code", monospace; }
+.page-title { min-width: 0; }
+.code-path {
+  max-width: 560px; margin: 6px 0 0; overflow: hidden;
+  font-family: "Cascadia Code", "JetBrains Mono", Consolas, monospace; font-size: 11px;
+  text-overflow: ellipsis; white-space: nowrap;
+}
+.mode-switch {
+  display: inline-flex; padding: 3px; border: 1px solid var(--line-soft);
+  border-radius: 10px; background: #0d131a;
+}
+.mode-switch button {
+  min-height: 30px; border: 0; background: transparent; color: var(--muted);
+  font-size: 12px; font-weight: 650;
+}
+.mode-switch button.active { background: #1a2939; color: #dcefff; }
+.log-actions { flex-wrap: wrap; justify-content: flex-end; }
+.log-list, .http-log-list {
+  overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius);
+  background: rgba(9,13,18,.76);
+}
+.log-row {
+  display: grid; grid-template-columns: 126px 54px minmax(0, 1fr);
+  gap: 12px; align-items: baseline; padding: 10px 14px;
+  border-bottom: 1px solid var(--line-soft);
+  font-family: "Cascadia Code", "JetBrains Mono", Consolas, monospace; font-size: 12px;
+}
+.log-row:last-child { border-bottom: 0; }
+.log-row:hover { background: rgba(255,255,255,.025); }
+.log-time { color: var(--muted); }
+.log-level { color: var(--accent); font-weight: 700; text-transform: uppercase; }
+.log-level.warn { color: var(--warning); }
+.log-level.error { color: var(--danger); }
+.log-message { min-width: 0; color: var(--muted-strong); overflow-wrap: anywhere; }
+.empty-state {
+  display: grid; justify-items: center; gap: 7px; padding: 38px 18px;
+  color: var(--muted); text-align: center;
+}
+.empty-state strong { color: var(--muted-strong); font-size: 13px; }
+.empty-state span { font-size: 12px; }
+.trace-warning {
+  display: flex; align-items: center; gap: 8px; margin-bottom: 10px; padding: 9px 12px;
+  border: 1px solid rgba(244,184,96,.25); border-radius: 10px;
+  background: var(--warning-soft); color: #f4c982; font-size: 12px;
+}
+.http-log-header, .http-log-row {
+  display: grid; grid-template-columns: minmax(220px, 1.6fr) 72px 54px 150px 76px auto 18px;
+  gap: 10px; align-items: center; padding: 9px 13px;
+}
+.http-log-header {
+  border-bottom: 1px solid var(--line); background: rgba(255,255,255,.025);
+  color: var(--muted); font-size: 11px; font-weight: 700;
+}
+.http-log-row {
+  width: 100%; border: 0; border-bottom: 1px solid var(--line-soft); border-radius: 0;
+  background: transparent; color: var(--text); font-weight: 500; text-align: left;
+}
+.http-log-row:last-child { border-bottom: 0; }
+.http-log-row:hover, .http-log-row:focus-visible {
+  outline: none; background: var(--accent-soft);
+}
+.http-log-main { display: grid; min-width: 0; gap: 3px; }
+.http-log-main strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.http-log-main small, .http-log-protocol, .http-log-size, .http-log-duration { color: var(--muted); font-size: 11px; }
+.http-log-size { font-family: "Cascadia Code", monospace; }
+.http-log-row > svg { color: var(--muted); }
+.http-log-truncated { justify-self: start; }
 
 .muted { color: var(--muted); }
 .details-card dl { margin: 18px 0 0; }

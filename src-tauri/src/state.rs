@@ -1,6 +1,7 @@
 use deveco_bridge::account::{AccountManager, AccountStatus, SavedAccount};
 use deveco_bridge::deveco_api::{DevEcoClient, ModelCatalog, ModelSummary, QuotaSnapshot};
 use deveco_bridge::gateway::{GatewayConfig, GatewayHandle};
+use deveco_bridge::lifecycle::AppLifecycleMutex;
 use deveco_bridge::logging::Logger;
 use deveco_bridge::settings::{Settings, SettingsStore};
 use serde::Serialize;
@@ -31,6 +32,23 @@ pub struct AppSnapshot {
     pub login_in_progress: bool,
 }
 
+/// Serializes account-session changes so rapid switches cannot interleave.
+#[derive(Default)]
+pub struct SessionTransitionGate {
+    transition: tokio::sync::Mutex<()>,
+}
+
+impl SessionTransitionGate {
+    pub async fn run<F, Fut, T>(&self, operation: F) -> T
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = T>,
+    {
+        let _transition = self.transition.lock().await;
+        operation().await
+    }
+}
+
 pub struct DesktopState {
     pub account: Arc<AccountManager>,
     pub client: DevEcoClient,
@@ -41,6 +59,8 @@ pub struct DesktopState {
     pub catalog: tokio::sync::RwLock<ModelCatalog>,
     pub quota: tokio::sync::RwLock<Option<QuotaSnapshot>>,
     pub login_in_progress: AtomicBool,
+    pub session_transition: SessionTransitionGate,
+    _lifecycle_mutex: AppLifecycleMutex,
 }
 
 impl DesktopState {
@@ -109,7 +129,7 @@ impl DesktopState {
     }
 }
 
-pub fn initialize_state() -> Result<Arc<DesktopState>, String> {
+pub fn initialize_state(lifecycle_mutex: AppLifecycleMutex) -> Result<Arc<DesktopState>, String> {
     std::fs::create_dir_all(deveco_bridge::paths::logs_dir()).map_err(|error| error.to_string())?;
     let logger = Arc::new(Logger::with_file(300, deveco_bridge::paths::logs_dir()));
     let account = Arc::new(AccountManager::new());
@@ -125,7 +145,54 @@ pub fn initialize_state() -> Result<Arc<DesktopState>, String> {
         catalog: tokio::sync::RwLock::new(catalog),
         quota: tokio::sync::RwLock::new(None),
         login_in_progress: AtomicBool::new(false),
+        session_transition: SessionTransitionGate::default(),
+        _lifecycle_mutex: lifecycle_mutex,
     });
     state.logger.log("info", "应用已启动");
     Ok(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SessionTransitionGate;
+    use std::sync::Arc;
+    use tokio::sync::{mpsc, oneshot};
+
+    #[tokio::test]
+    async fn session_transition_gate_serializes_rapid_operations() {
+        let gate = Arc::new(SessionTransitionGate::default());
+        let (entered_tx, mut entered_rx) = mpsc::unbounded_channel::<&'static str>();
+        let (release_first_tx, release_first_rx) = oneshot::channel();
+
+        let first_gate = Arc::clone(&gate);
+        let first_entered = entered_tx.clone();
+        let first = tokio::spawn(async move {
+            first_gate
+                .run(|| async move {
+                    first_entered.send("first").unwrap();
+                    release_first_rx.await.unwrap();
+                    "first"
+                })
+                .await
+        });
+        assert_eq!(entered_rx.recv().await, Some("first"));
+
+        let second_gate = Arc::clone(&gate);
+        let second_entered = entered_tx.clone();
+        let second = tokio::spawn(async move {
+            second_gate
+                .run(|| async move {
+                    second_entered.send("second").unwrap();
+                    "second"
+                })
+                .await
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        assert!(entered_rx.try_recv().is_err());
+
+        release_first_tx.send(()).unwrap();
+        assert_eq!(first.await.unwrap(), "first");
+        assert_eq!(entered_rx.recv().await, Some("second"));
+        assert_eq!(second.await.unwrap(), "second");
+    }
 }

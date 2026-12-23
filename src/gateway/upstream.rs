@@ -8,11 +8,14 @@ use axum::http::{header, HeaderValue, Response};
 use futures_util::StreamExt;
 use rand::distributions::{Alphanumeric, DistString};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 const STREAM_LIMIT: usize = 64 * 1024 * 1024;
+const TRACE_ABNORMAL_HEAD_BYTES: usize = 4 * 1024 * 1024;
+const TRACE_ABNORMAL_TAIL_BYTES: usize = 4 * 1024 * 1024;
+const TRACE_TRUNCATION_MARKER: &[u8] = b"\r\n\r\n[trace truncated]\r\n\r\n";
 const UPSTREAM_MAX_ATTEMPTS: usize = 3;
 const UPSTREAM_RETRY_DELAYS: [Duration; UPSTREAM_MAX_ATTEMPTS - 1] =
     [Duration::from_millis(500), Duration::from_secs(1)];
@@ -144,10 +147,10 @@ impl GatewayState {
                         status_code, content_type
                     ),
                 );
-                return Err(
-                    GatewayError::InvalidUpstream("上游没有返回 text/event-stream".to_string())
-                        .with_retry_after(retry_after.as_ref()),
-                );
+                return Err(GatewayError::InvalidUpstream(
+                    "上游没有返回 text/event-stream".to_string(),
+                )
+                .with_retry_after(retry_after.as_ref()));
             }
             self.logger.log(
                 "warn",
@@ -156,9 +159,7 @@ impl GatewayState {
                     status_code, content_type
                 ),
             );
-            return Err(
-                GatewayError::Api(error).with_retry_after(retry_after.as_ref())
-            );
+            return Err(GatewayError::Api(error).with_retry_after(retry_after.as_ref()));
         }
         Err(GatewayError::Api(DevEcoApiError::InvalidToken))
     }
@@ -240,9 +241,7 @@ impl GatewayState {
         if let Some(session) = session {
             builder = builder.header("Session-Id", session);
         }
-        builder
-            .send()
-            .await
+        builder.send().await
     }
 
     pub(super) async fn aggregate(
@@ -287,11 +286,17 @@ impl GatewayState {
                 result: "in_progress".to_string(),
                 request_headers,
                 request_body: request_body.to_vec(),
+                request_truncated: request_body.len() > STREAM_LIMIT,
                 response_headers: header_map_to_btree(response_headers),
                 response_body: Vec::new(),
+                response_truncated: false,
             },
             started: Instant::now(),
             recorded: false,
+            head: Vec::new(),
+            tail: VecDeque::new(),
+            response_total: 0,
+            truncated: false,
         }
     }
 
@@ -412,12 +417,37 @@ pub struct TraceCollector {
     record: HttpTraceRecord,
     started: Instant,
     recorded: bool,
+    head: Vec<u8>,
+    tail: VecDeque<u8>,
+    response_total: u64,
+    truncated: bool,
 }
 
 impl TraceCollector {
     pub(super) fn append(&mut self, bytes: &[u8]) {
-        if self.record.response_body.len().saturating_add(bytes.len()) <= STREAM_LIMIT {
-            self.record.response_body.extend_from_slice(bytes);
+        self.response_total = self.response_total.saturating_add(bytes.len() as u64);
+        if self.policy {
+            let remaining = STREAM_LIMIT.saturating_sub(self.record.response_body.len());
+            let take = bytes.len().min(remaining);
+            self.record.response_body.extend_from_slice(&bytes[..take]);
+            if take < bytes.len() {
+                self.record.response_truncated = true;
+            }
+            return;
+        }
+        let head_remaining = TRACE_ABNORMAL_HEAD_BYTES.saturating_sub(self.head.len());
+        let head_take = bytes.len().min(head_remaining);
+        self.head.extend_from_slice(&bytes[..head_take]);
+        let tail = &bytes[head_take..];
+        if !tail.is_empty() {
+            self.tail.extend(tail.iter().copied());
+            while self.tail.len() > TRACE_ABNORMAL_TAIL_BYTES {
+                self.tail.pop_front();
+            }
+        }
+        if self.response_total > (TRACE_ABNORMAL_HEAD_BYTES + TRACE_ABNORMAL_TAIL_BYTES) as u64 {
+            self.truncated = true;
+            self.record.response_truncated = true;
         }
     }
 
@@ -426,6 +456,14 @@ impl TraceCollector {
             return;
         }
         self.recorded = true;
+        if !self.policy {
+            let mut body = std::mem::take(&mut self.head);
+            if self.truncated {
+                body.extend_from_slice(TRACE_TRUNCATION_MARKER);
+            }
+            body.extend(self.tail.drain(..));
+            self.record.response_body = body;
+        }
         self.record.result = result.to_string();
         self.record.elapsed_ms = self.started.elapsed().as_millis() as u64;
         let policy = if self.policy {
@@ -467,4 +505,58 @@ fn upstream_retry_delay(retry_index: usize) -> Duration {
                 .last()
                 .expect("at least one retry delay")
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::http_trace::HttpTraceRecord;
+
+    fn collector(store: HttpTraceStore, policy: bool) -> TraceCollector {
+        TraceCollector {
+            store,
+            policy,
+            record: HttpTraceRecord {
+                id: "trace-1".to_string(),
+                started_at: "2026-12-15T00:00:00+08:00".to_string(),
+                method: "POST".to_string(),
+                path: "/v1/chat/completions".to_string(),
+                protocol: "chat".to_string(),
+                stream: true,
+                elapsed_ms: 0,
+                status: 500,
+                result: "in_progress".to_string(),
+                request_headers: BTreeMap::new(),
+                request_body: b"{}".to_vec(),
+                request_truncated: false,
+                response_headers: BTreeMap::new(),
+                response_body: Vec::new(),
+                response_truncated: false,
+            },
+            started: Instant::now(),
+            recorded: false,
+            head: Vec::new(),
+            tail: VecDeque::new(),
+            response_total: 0,
+            truncated: false,
+        }
+    }
+
+    #[test]
+    fn abnormal_trace_keeps_head_and_tail_with_truncation_marker() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = HttpTraceStore::new(temp.path());
+        let mut trace = collector(store.clone(), false);
+        let chunk = vec![b'a'; TRACE_ABNORMAL_HEAD_BYTES];
+        trace.append(&chunk);
+        trace.append(&vec![b'b'; TRACE_ABNORMAL_TAIL_BYTES + 1]);
+        trace.finish("failed");
+
+        let summary = store.list(10).unwrap().remove(0);
+        assert!(summary.response_truncated);
+        let paths = store.record_paths(&summary.id).unwrap();
+        let response = std::fs::read_to_string(paths.response).unwrap();
+        assert!(response.contains("[trace truncated]"));
+        assert!(response.contains("bbbb"));
+    }
 }

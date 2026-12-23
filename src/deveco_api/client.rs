@@ -133,19 +133,22 @@ impl DevEcoClient {
         access_token: &str,
         local_version: i64,
     ) -> Result<ModelCatalog, DevEcoApiError> {
-        let response = self
-            .http
-            .get(format!("{}{}", self.base_url, MODEL_CONFIG_PATH))
-            .bearer_auth(access_token)
-            .query(&[
-                ("localVersion", local_version.to_string()),
-                ("pluginVersion", format!("CLI.{PLUGIN_VERSION}")),
-            ])
-            .send()
-            .await
-            .map_err(network)?;
-        let status = response.status().as_u16();
-        let text = response.text().await.map_err(network)?;
+        let url = format!("{}{}", self.base_url, MODEL_CONFIG_PATH);
+        let plugin_version = format!("CLI.{PLUGIN_VERSION}");
+        let response = crate::net::send_idempotent(|| {
+            self.http
+                .get(&url)
+                .bearer_auth(access_token)
+                .query(&[
+                    ("localVersion", local_version.to_string()),
+                    ("pluginVersion", plugin_version.clone()),
+                ])
+                .send()
+        })
+        .await
+        .map_err(network)?;
+        let status = response.status.as_u16();
+        let text = response.text;
         if status != 200 {
             return Err(DevEcoApiError::from_response(status, &text));
         }
@@ -185,19 +188,21 @@ impl DevEcoClient {
 
     pub async fn fetch_quota(&self, access_token: &str) -> Result<QuotaSnapshot, DevEcoApiError> {
         let chat_id = Alphanumeric.sample_string(&mut rand::thread_rng(), 32);
-        let response = self
-            .http
-            .post(format!("{}{}", self.base_url, QUOTA_PATH))
-            .bearer_auth(access_token)
-            .header(CONTENT_TYPE, "application/json")
-            .header("Chat-Id", chat_id)
-            .header("lang", "en")
-            .body("{}")
-            .send()
-            .await
-            .map_err(network)?;
-        let status = response.status().as_u16();
-        let text = response.text().await.map_err(network)?;
+        let url = format!("{}{}", self.base_url, QUOTA_PATH);
+        let response = crate::net::send_idempotent(|| {
+            self.http
+                .post(&url)
+                .bearer_auth(access_token)
+                .header(CONTENT_TYPE, "application/json")
+                .header("Chat-Id", &chat_id)
+                .header("lang", "en")
+                .body("{}")
+                .send()
+        })
+        .await
+        .map_err(network)?;
+        let status = response.status.as_u16();
+        let text = response.text;
         if status != 200 {
             return Err(DevEcoApiError::from_response(status, &text));
         }
@@ -262,5 +267,5 @@ impl<'de> serde::Deserialize<'de> for UserInfo {
 }
 
 fn network(error: reqwest::Error) -> DevEcoApiError {
-    DevEcoApiError::Network(error.to_string())
+    DevEcoApiError::Network(crate::net::format_error_chain(&error))
 }

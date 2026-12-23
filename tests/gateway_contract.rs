@@ -5,8 +5,8 @@ use deveco_bridge::http_trace::HttpTraceStore;
 use deveco_bridge::logging::Logger;
 use deveco_bridge::settings::HttpLogFilter;
 use serde_json::{json, Value};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use wiremock::matchers::{body_partial_json, header, header_exists, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -665,8 +665,7 @@ async fn streaming_chat_retries_502_then_succeeds() {
     Mock::given(method("POST"))
         .and(path("/sse/codeGenie/maas/v2/chat/completions"))
         .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_raw(sse_text().into_bytes(), "text/event-stream"),
+            ResponseTemplate::new(200).set_body_raw(sse_text().into_bytes(), "text/event-stream"),
         )
         .mount(&upstream)
         .await;
@@ -702,8 +701,7 @@ async fn non_stream_chat_retries_503_then_aggregates_sse() {
     Mock::given(method("POST"))
         .and(path("/sse/codeGenie/maas/v2/chat/completions"))
         .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_raw(sse_text().into_bytes(), "text/event-stream"),
+            ResponseTemplate::new(200).set_body_raw(sse_text().into_bytes(), "text/event-stream"),
         )
         .mount(&upstream)
         .await;
@@ -777,7 +775,7 @@ async fn chat_does_not_retry_non_retryable_statuses() {
         let (upstream, gateway, base) = start_gateway().await;
         Mock::given(method("POST"))
             .and(path("/sse/codeGenie/maas/v2/chat/completions"))
-            .respond_with(ResponseTemplate::new(status as u16).set_body_json(json!({
+            .respond_with(ResponseTemplate::new(status).set_body_json(json!({
                 "errorMsg": "not retryable"
             })))
             .mount(&upstream)
@@ -808,9 +806,7 @@ async fn chat_post_count(upstream: &MockServer) -> usize {
         .await
         .unwrap()
         .iter()
-        .filter(|request| {
-            request.url.path() == "/sse/codeGenie/maas/v2/chat/completions"
-        })
+        .filter(|request| request.url.path() == "/sse/codeGenie/maas/v2/chat/completions")
         .count()
 }
 

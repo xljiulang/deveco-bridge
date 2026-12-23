@@ -1,10 +1,17 @@
 name: Package Windows Installer
 
 on:
+  push:
+    tags:
+      - "v*"
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: windows-installer-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -15,10 +22,45 @@ jobs:
     name: Build Windows installer
     runs-on: windows-latest
     timeout-minutes: 90
+    outputs:
+      version: ${{ steps.version.outputs.version }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify versions and release tag
+        id: version
+        shell: pwsh
+        run: |
+          $arguments = @("-NoProfile", "-File", "scripts/check-version.ps1")
+          if ($env:GITHUB_EVENT_NAME -eq "push") {
+            $arguments += @("-ReleaseTag", $env:GITHUB_REF_NAME)
+          }
+          $output = & pwsh @arguments
+          if ($LASTEXITCODE -ne 0) {
+            throw "Application version verification failed"
+          }
+          $version = ($output | Select-Object -Last 1).Trim()
+          if (-not $version) {
+            throw "check-version.ps1 did not return an application version"
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      - name: Verify tag commit is on master
+        if: github.event_name == 'push'
+        shell: pwsh
+        run: |
+          git fetch --no-tags origin "+refs/heads/master:refs/remotes/origin/master"
+          if ($LASTEXITCODE -ne 0) {
+            throw "Unable to fetch the master branch for release validation"
+          }
+          git merge-base --is-ancestor HEAD origin/master
+          if ($LASTEXITCODE -ne 0) {
+            throw "Release tag $env:GITHUB_REF_NAME does not point to a commit on master"
+          }
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -30,10 +72,109 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
         with:
+          toolchain: 1.97.1
           components: rustfmt, clippy
 
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
+
+      - name: Verify bundled installer resources
+        shell: pwsh
+        run: |
+          $resources = @(
+            @{
+              Path = "installer/runtime/vcruntime140.dll"
+              Length = 178616
+              Sha256 = "D1F4225DF2CD877DBF130D5668A021DCE3F94118455FF5EC952061C30AFC9CE7"
+            },
+            @{
+              Path = "installer/languages/ChineseSimplified.isl"
+              Length = 20305
+              Sha256 = "4040443DC615C140791951106404BD4ECBBF362DB675658212D913EBE101F1F2"
+            },
+            @{
+              Path = "src-tauri/icons/icon.ico"
+              Length = 53443
+              Sha256 = "31A684AAF0F66255E27D3773A87F77D9CB76FFE04A93CF9B493CE62202764470"
+            }
+          )
+
+          foreach ($resource in $resources) {
+            if (-not (Test-Path -LiteralPath $resource.Path -PathType Leaf)) {
+              throw "Missing installer resource: $($resource.Path)"
+            }
+            $item = Get-Item -LiteralPath $resource.Path
+            if ($item.Length -ne $resource.Length) {
+              throw "Unexpected size for $($resource.Path): $($item.Length), expected $($resource.Length)"
+            }
+            $actualHash = (Get-FileHash -LiteralPath $resource.Path -Algorithm SHA256).Hash
+            if ($actualHash -ne $resource.Sha256) {
+              throw "Unexpected SHA256 for $($resource.Path): $actualHash"
+            }
+          }
+
+          $iss = Get-Content -LiteralPath "installer/deveco-bridge.iss" -Raw
+          if ($iss -match "WebView2") {
+            throw "Installer must not contain WebView2 detection"
+          }
+          if ($iss -notmatch [regex]::Escape('{#AppMutexName}')) {
+            throw "Installer lifecycle mutex reference is missing"
+          }
+          if ($iss -notmatch [regex]::Escape('--shutdown-for-update')) {
+            throw "Installer graceful shutdown argument is missing"
+          }
+          if ($iss -notmatch [regex]::Escape('--autostart')) {
+            throw "Installer autostart argument migration is missing"
+          }
+          if ($iss -notmatch 'UpdateAutostartRegistration') {
+            throw "Installer autostart registration migration is missing"
+          }
+          if ($iss -match 'ShouldOfferLaunch') {
+            throw "Installer still contains the obsolete launch condition"
+          }
+          if ($iss -match 'SW_SHOWNORMAL') {
+            throw "Installer still automatically restarts the application"
+          }
+
+          $desktopTask = [regex]::Match(
+            $iss,
+            '(?m)^Name:\s*"desktopicon"[^\r\n]*'
+          )
+          if (-not $desktopTask.Success) {
+            throw "Installer desktop shortcut task is missing"
+          }
+          if ($desktopTask.Value -match '(?i)\bunchecked\b') {
+            throw "Installer desktop shortcut task must be checked by default"
+          }
+
+          $runEntry = [regex]::Match(
+            $iss,
+            '(?m)^Filename:[^\r\n]*Description:\s*"运行 DevEco Bridge"[^\r\n]*'
+          )
+          if (-not $runEntry.Success) {
+            throw "Installer post-install run option is missing"
+          }
+          if ($runEntry.Value -notmatch '(?i)\bunchecked\b') {
+            throw "Installer post-install run option must be unchecked by default"
+          }
+
+          foreach ($marker in @(
+            'taskkill.exe',
+            'Software\Microsoft\Windows\CurrentVersion\Run',
+            'StartupApproved\Run'
+          )) {
+            if ($iss -notmatch [regex]::Escape($marker)) {
+              throw "Installer lifecycle marker is missing: $marker"
+            }
+          }
+          $languageSection = [regex]::Match(
+            $iss,
+            '(?ms)^\[Languages\]\s*(.*?)(?=^\[|\z)'
+          ).Groups[1].Value
+          $languageCount = [regex]::Matches($languageSection, '(?m)^Name:\s*"').Count
+          if ($languageCount -ne 1) {
+            throw "Expected exactly one installer language, found $languageCount"
+          }
 
       - name: Install frontend dependencies
         working-directory: ui
@@ -48,7 +189,7 @@ jobs:
       - name: Test Rust workspace
         run: cargo test --workspace
 
-      - name: Check Rust formatting
+      - name: Check formatting
         run: cargo fmt --all -- --check
 
       - name: Run strict clippy
@@ -60,11 +201,45 @@ jobs:
       - name: Build release desktop client
         run: cargo build --release -p deveco-bridge-desktop --features custom-protocol
 
-      - name: Install Inno Setup
+      - name: Verify release executable
         shell: pwsh
         run: |
-          choco install innosetup --no-progress -y
-          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          $executable = "target/release/deveco-bridge.exe"
+          if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) {
+            throw "Missing release executable: $executable"
+          }
+
+      - name: Install Inno Setup 6.7.3
+        shell: pwsh
+        run: |
+          $installerPath = Join-Path $env:RUNNER_TEMP "innosetup-6.7.3.exe"
+          Invoke-WebRequest `
+            -Uri "https://github.com/jrsoftware/issrc/releases/download/is-6_7_3/innosetup-6.7.3.exe" `
+            -OutFile $installerPath
+          $expectedHash = "9c73c3bae7ed48d44112a0f48e66742c00090bdb5bef71d9d3c056c66e97b732"
+          $actualHash = (Get-FileHash -LiteralPath $installerPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualHash -ne $expectedHash) {
+            throw "Inno Setup SHA-256 mismatch: $actualHash"
+          }
+
+          $installDir = "C:\Tools\InnoSetup-6.7.3"
+          $process = Start-Process `
+            -FilePath $installerPath `
+            -ArgumentList @(
+              "/VERYSILENT"
+              "/SUPPRESSMSGBOXES"
+              "/NORESTART"
+              "/SP-"
+              "/DIR=$installDir"
+            ) `
+            -WindowStyle Hidden `
+            -Wait `
+            -PassThru
+          if ($process.ExitCode -ne 0) {
+            throw "Inno Setup installation failed with exit code $($process.ExitCode)"
+          }
+
+          $iscc = Join-Path $installDir "ISCC.exe"
           if (-not (Test-Path -LiteralPath $iscc -PathType Leaf)) {
             throw "ISCC.exe was not installed: $iscc"
           }
@@ -73,31 +248,163 @@ jobs:
       - name: Compile installer
         shell: pwsh
         run: |
-          if (Test-Path -LiteralPath "installer\output") {
-            Remove-Item -LiteralPath "installer\output" -Recurse -Force
+          if (Test-Path -LiteralPath "installer/output") {
+            Remove-Item -LiteralPath "installer/output" -Recurse -Force
           }
-          & $env:INNO_SETUP_ISCC "installer\deveco-bridge.iss"
+          if (-not (Test-Path -LiteralPath $env:INNO_SETUP_ISCC -PathType Leaf)) {
+            throw "INNO_SETUP_ISCC is missing or invalid"
+          }
+          & $env:INNO_SETUP_ISCC `
+            "/DAppVersion=${{ steps.version.outputs.version }}" `
+            "installer\deveco-bridge.iss"
           if ($LASTEXITCODE -ne 0) {
             throw "Inno Setup compilation failed with exit code $LASTEXITCODE"
           }
 
-      - name: Verify release files
+      - name: Verify installer contents
         shell: pwsh
         run: |
-          $exe = "target\release\deveco-bridge.exe"
-          $setup = Get-ChildItem -LiteralPath "installer\output" -Filter "*-windows-x64-setup.exe" -File
-          if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
-            throw "Missing release executable: $exe"
+          $setups = @(
+            Get-ChildItem -LiteralPath "installer/output" -Filter "*-windows-x64-setup.exe" -File
+          )
+          if ($setups.Count -ne 1) {
+            throw "Expected exactly one installer, found $($setups.Count)"
           }
-          if ($setup.Count -ne 1) {
-            throw "Expected exactly one installer, found $($setup.Count)"
+
+          Add-Type -AssemblyName System.Drawing
+          $icon = [System.Drawing.Icon]::ExtractAssociatedIcon($setups[0].FullName)
+          if ($null -eq $icon) {
+            throw "Installer executable has no associated icon"
           }
-          Write-Host "Release executable: $exe"
-          Write-Host "Installer: $($setup[0].FullName)"
+          $icon.Dispose()
+
+          $installDir = Join-Path $env:RUNNER_TEMP "deveco-bridge-install-${{ github.run_id }}"
+          $runKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+          $startupApprovedKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
+          $legacyExecutable = Join-Path $env:RUNNER_TEMP "legacy-deveco-bridge\deveco-bridge.exe"
+          $startupApprovedValue = [byte[]](
+            0x02, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00
+          )
+          New-Item -Path $runKey -Force | Out-Null
+          New-Item -Path $startupApprovedKey -Force | Out-Null
+          New-ItemProperty `
+            -Path $runKey `
+            -Name "DevEco Bridge" `
+            -Value "`"$legacyExecutable`"" `
+            -PropertyType String `
+            -Force | Out-Null
+          New-ItemProperty `
+            -Path $startupApprovedKey `
+            -Name "DevEco Bridge" `
+            -Value $startupApprovedValue `
+            -PropertyType Binary `
+            -Force | Out-Null
+
+          $arguments = @(
+            "/VERYSILENT"
+            "/SUPPRESSMSGBOXES"
+            "/NORESTART"
+            "/LANG=chinesesimp"
+            "/DIR=$installDir"
+          )
+          $process = Start-Process -FilePath $setups[0].FullName -ArgumentList $arguments -Wait -PassThru
+          if ($process.ExitCode -ne 0) {
+            throw "Installer exited with code $($process.ExitCode)"
+          }
+
+          foreach ($file in @("deveco-bridge.exe", "vcruntime140.dll", "app.ico")) {
+            $installedFile = Join-Path $installDir $file
+            if (-not (Test-Path -LiteralPath $installedFile -PathType Leaf)) {
+              throw "Installer did not install $file"
+            }
+          }
+
+          $desktopShortcut = Join-Path ([Environment]::GetFolderPath("Desktop")) "DevEco Bridge.lnk"
+          if (-not (Test-Path -LiteralPath $desktopShortcut -PathType Leaf)) {
+            throw "Installer did not create the default desktop shortcut"
+          }
+
+          $installedExecutable = Join-Path $installDir "deveco-bridge.exe"
+          $expectedRunValue = "`"$installedExecutable`" --autostart"
+          $migratedRunValue = (Get-ItemProperty -Path $runKey -Name "DevEco Bridge")."DevEco Bridge"
+          if ($migratedRunValue -ne $expectedRunValue) {
+            throw "Installer did not migrate the autostart command: $migratedRunValue"
+          }
+
+          $migratedApprovedValue = (Get-ItemProperty -Path $startupApprovedKey -Name "DevEco Bridge")."DevEco Bridge"
+          if (-not [System.Linq.Enumerable]::SequenceEqual(
+            [byte[]]$migratedApprovedValue,
+            $startupApprovedValue
+          )) {
+            throw "Installer changed the Windows Startup Apps enabled state"
+          }
+
+          if (Get-Process -Name "deveco-bridge" -ErrorAction SilentlyContinue) {
+            throw "Silent installation unexpectedly launched deveco-bridge"
+          }
 
       - name: Upload installer
         uses: actions/upload-artifact@v4
         with:
-          name: deveco-bridge-v0.1.0-windows-x64-setup
-          path: installer/output/*-windows-x64-setup.exe
+          name: deveco-bridge-v${{ steps.version.outputs.version }}-windows-x64-setup
+          path: installer/output/deveco-bridge-v${{ steps.version.outputs.version }}-windows-x64-setup.exe
           if-no-files-found: error
+
+  publish:
+    name: Publish GitHub release
+    needs: package
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: write
+
+    steps:
+      - name: Download verified installer
+        uses: actions/download-artifact@v4
+        with:
+          name: deveco-bridge-v${{ needs.package.outputs.version }}-windows-x64-setup
+          path: release-assets
+
+      - name: Create or update release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_VERSION: ${{ needs.package.outputs.version }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $assetName = "deveco-bridge-v$env:RELEASE_VERSION-windows-x64-setup.exe"
+          $assets = @(
+            Get-ChildItem -LiteralPath "release-assets" -Filter $assetName -File -Recurse
+          )
+          if ($assets.Count -ne 1) {
+            throw "Expected exactly one verified installer named $assetName, found $($assets.Count)"
+          }
+          if ($env:RELEASE_TAG -ne "v$env:RELEASE_VERSION") {
+            throw "Release tag $env:RELEASE_TAG does not match version $env:RELEASE_VERSION"
+          }
+
+          $assetPath = $assets[0].FullName
+          & gh release view $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --json databaseId *> $null
+          if ($LASTEXITCODE -eq 0) {
+            & gh release upload $env:RELEASE_TAG $assetPath --repo $env:GITHUB_REPOSITORY --clobber
+            if ($LASTEXITCODE -ne 0) {
+              throw "Failed to replace release asset $assetName"
+            }
+            return
+          }
+
+          & gh release create `
+            $env:RELEASE_TAG `
+            $assetPath `
+            --repo $env:GITHUB_REPOSITORY `
+            --title "DevEco Bridge $env:RELEASE_TAG" `
+            --generate-notes `
+            --verify-tag
+          if ($LASTEXITCODE -ne 0) {
+            throw "Failed to create release $env:RELEASE_TAG"
+          }

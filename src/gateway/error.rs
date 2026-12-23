@@ -12,8 +12,14 @@ const REQUEST_ID_HEADER: &str = "x-request-id";
 pub enum GatewayError {
     Api(DevEcoApiError),
     Account(AccountError),
-    InvalidRequest { code: &'static str, message: String },
-    Forbidden { code: &'static str, message: String },
+    InvalidRequest {
+        code: &'static str,
+        message: String,
+    },
+    Forbidden {
+        code: &'static str,
+        message: String,
+    },
     ModelNotFound(String),
     InvalidUpstream(String),
     Internal(String),
@@ -24,10 +30,7 @@ pub enum GatewayError {
 }
 
 impl GatewayError {
-    pub(super) fn with_retry_after(
-        self,
-        retry_after: Option<&HeaderValue>,
-    ) -> Self {
+    pub(super) fn with_retry_after(self, retry_after: Option<&HeaderValue>) -> Self {
         let Some(retry_after) = retry_after.and_then(|value| value.to_str().ok()) else {
             return self;
         };
@@ -59,9 +62,7 @@ impl IntoResponse for GatewayError {
         {
             let mut response = source.into_response();
             if let Ok(value) = HeaderValue::from_str(&retry_after) {
-                response
-                    .headers_mut()
-                    .insert(header::RETRY_AFTER, value);
+                response.headers_mut().insert(header::RETRY_AFTER, value);
             }
             return response;
         }
@@ -184,8 +185,13 @@ fn next_request_sequence() -> u64 {
 
 fn is_retryable(code: &str, status: StatusCode) -> bool {
     match code {
-        "authentication_required" | "origin_not_allowed" | "model_not_found"
-        | "invalid_request" | "invalid_json" | "invalid_body" | "missing_model"
+        "authentication_required"
+        | "origin_not_allowed"
+        | "model_not_found"
+        | "invalid_request"
+        | "invalid_json"
+        | "invalid_body"
+        | "missing_model"
         | "invalid_request_error" => false,
         "rate_limit_exceeded" => true,
         _ if status.is_server_error() => true,

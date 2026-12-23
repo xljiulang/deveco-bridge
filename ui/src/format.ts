@@ -1,4 +1,4 @@
-import type { QuotaBucket } from "./types";
+import type { QuotaBucket, Settings } from "./types";
 
 export function formatTokens(value: number): string {
   if (!Number.isFinite(value)) return "--";
@@ -38,4 +38,19 @@ export function formatError(error: unknown): string {
     return error.message;
   }
   return String(error);
+}
+
+export function validatePort(value: number): string | null {
+  if (!Number.isInteger(value) || value < 1 || value > 65535) {
+    return "监听端口必须在 1 到 65535 之间";
+  }
+  return null;
+}
+
+export function settingsEqual(draft: Settings, persisted: Settings): boolean {
+  return (
+    Number(draft.localPort) === Number(persisted.localPort) &&
+    draft.httpLogFilter === persisted.httpLogFilter &&
+    draft.launchAtLogin === persisted.launchAtLogin
+  );
 }

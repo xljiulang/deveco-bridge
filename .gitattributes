@@ -1,0 +1,16 @@
+* text=auto
+
+*.rs    text
+*.toml  text
+*.ts    text
+*.vue   text
+*.json  text
+*.md    text
+*.iss   text
+*.ps1   text
+*.yml   text
+*.yaml  text
+*.png   binary
+*.ico   binary
+*.dll   binary
+*.isl   binary

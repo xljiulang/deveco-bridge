@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   getSnapshot: vi.fn(),
+  dismissError: vi.fn(),
   refreshQuota: vi.fn(),
   getLogs: vi.fn(),
   listHttpTraces: vi.fn(),
@@ -12,6 +13,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("../api", () => ({
   activateAccount: vi.fn(),
+  dismissError: mocks.dismissError,
   getLogs: mocks.getLogs,
   getSnapshot: mocks.getSnapshot,
   listHttpTraces: mocks.listHttpTraces,
@@ -86,6 +88,7 @@ describe("useDesktopApp", () => {
     vi.useFakeTimers();
     vi.clearAllMocks();
     mocks.getSnapshot.mockResolvedValue(snapshot());
+    mocks.dismissError.mockResolvedValue(snapshot());
     mocks.refreshQuota.mockResolvedValue(snapshot());
     mocks.getLogs.mockResolvedValue([]);
     mocks.listHttpTraces.mockResolvedValue([]);
@@ -162,6 +165,46 @@ describe("useDesktopApp", () => {
       "old info",
     ]);
 
+    wrapper.unmount();
+  });
+
+  it("ignores stale snapshot responses", async () => {
+    let resolveFirst!: (value: AppSnapshot) => void;
+    let resolveSecond!: (value: AppSnapshot) => void;
+    mocks.getSnapshot
+      .mockResolvedValueOnce(snapshot())
+      .mockImplementationOnce(
+        () => new Promise<AppSnapshot>((resolve) => (resolveFirst = resolve)),
+      )
+      .mockImplementationOnce(
+        () => new Promise<AppSnapshot>((resolve) => (resolveSecond = resolve)),
+      );
+
+    const wrapper = mount(Harness);
+    await flushPromises();
+    const app = (wrapper.vm as unknown as { app: ReturnType<typeof useDesktopApp> }).app;
+
+    const first = app.refresh();
+    const second = app.refresh();
+    resolveSecond(snapshot({ version: "new" }));
+    await second;
+    resolveFirst(snapshot({ version: "old" }));
+    await first;
+
+    expect(app.snapshot?.version).toBe("new");
+    wrapper.unmount();
+  });
+
+  it("dismisses backend errors through the command", async () => {
+    const wrapper = mount(Harness);
+    await flushPromises();
+    const app = (wrapper.vm as unknown as { app: ReturnType<typeof useDesktopApp> }).app;
+
+    app.error = "persistent error";
+    await app.dismissError();
+
+    expect(mocks.dismissError).toHaveBeenCalledOnce();
+    expect(app.error).toBeNull();
     wrapper.unmount();
   });
 });

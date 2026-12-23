@@ -1,5 +1,12 @@
 <script setup lang="ts">
-import { ChevronUp, CircleUserRound, LogOut, Plus, Trash2 } from "@lucide/vue";
+import {
+  ChevronUp,
+  CircleUserRound,
+  LoaderCircle,
+  LogOut,
+  Plus,
+  Trash2,
+} from "@lucide/vue";
 import { nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import type { DesktopApp } from "../composables/useDesktopApp";
 
@@ -124,7 +131,15 @@ onBeforeUnmount(() => {
           :disabled="app.busy || app.accountBusy !== null"
           @click="runAccountAction(() => app.switchAccount(account.userName))"
         >
-          <span class="avatar small">{{ account.displayName.slice(0, 1).toUpperCase() }}</span>
+          <span class="avatar small">
+            <LoaderCircle
+              v-if="app.accountBusy === account.userName"
+              class="spin"
+              :size="16"
+              aria-hidden="true"
+            />
+            <template v-else>{{ account.displayName.slice(0, 1).toUpperCase() }}</template>
+          </span>
           <span>
             <strong>{{ account.displayName }}</strong>
             <small>{{ account.active ? "当前账号" : "切换账号" }}</small>

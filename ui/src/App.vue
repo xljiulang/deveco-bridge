@@ -19,14 +19,14 @@ const app = useDesktopApp();
       <div v-if="app.error" class="banner error" role="alert">
         <AlertTriangle :size="18" />
         <span>{{ app.error }}</span>
-        <button class="icon-button" aria-label="关闭错误" @click="app.error = null">
+        <button class="icon-button" aria-label="关闭错误" @click="app.dismissError">
           <X :size="16" />
         </button>
       </div>
       <div v-if="app.notice" class="banner notice" role="status">
         <CheckCircle2 :size="18" />
         <span>{{ app.notice }}</span>
-        <button class="icon-button" aria-label="关闭提示" @click="app.notice = null">
+        <button class="icon-button" aria-label="关闭提示" @click="app.clearNotice">
           <X :size="16" />
         </button>
       </div>
@@ -40,9 +40,14 @@ const app = useDesktopApp();
 
   <Teleport to="body">
     <div v-if="app.pendingRemoval" class="confirm-backdrop" @click.self="app.cancelRemoveAccount">
-      <section class="confirm-dialog" role="alertdialog" aria-modal="true">
+      <section
+        class="confirm-dialog"
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="remove-account-title"
+      >
         <span class="card-label">移除账号</span>
-        <h2>从本机移除 {{ app.pendingRemoval.displayName }}？</h2>
+        <h2 id="remove-account-title">从本机移除 {{ app.pendingRemoval.displayName }}？</h2>
         <p>保存的华为登录凭据会从本机删除，之后需要重新登录。</p>
         <div class="confirm-actions">
           <button class="secondary" :disabled="app.busy" @click="app.cancelRemoveAccount">取消</button>

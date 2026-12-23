@@ -23,11 +23,13 @@ fn record(status: u16, result: &str) -> HttpTraceRecord {
             ("content-type".to_string(), "application/json".to_string()),
         ]),
         request_body: b"{\"prompt\":\"Authorization: Bearer body-secret\"}".to_vec(),
+        request_truncated: false,
         response_headers: BTreeMap::from([(
             "content-type".to_string(),
             "text/event-stream".to_string(),
         )]),
         response_body: b"data: {\"content\":\"OK\"}\n\ndata: [DONE]\n".to_vec(),
+        response_truncated: false,
     }
 }
 
@@ -75,4 +77,37 @@ fn abnormal_policy_drops_success_but_keeps_failures() {
 
     assert_eq!(failed.result, "failed");
     assert_eq!(store.list(10).unwrap().len(), 1);
+}
+
+#[test]
+fn summary_preserves_truncation_flags() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = HttpTraceStore::new(temp.path());
+    let mut truncated = record(500, "failed");
+    truncated.request_truncated = true;
+    truncated.response_truncated = true;
+
+    let summary = store
+        .record(&truncated, HttpLogFilter::Abnormal)
+        .unwrap()
+        .unwrap();
+
+    assert!(summary.request_truncated);
+    assert!(summary.response_truncated);
+}
+
+#[test]
+fn list_removes_expired_trace_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = HttpTraceStore::new(temp.path());
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 24 * 60 * 60);
+    let path = temp.path().join("old.request.http");
+    std::fs::write(&path, b"old").unwrap();
+    let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+    file.set_modified(old).unwrap();
+
+    let list = store.list(10).unwrap();
+
+    assert!(list.is_empty());
+    assert!(!path.exists());
 }

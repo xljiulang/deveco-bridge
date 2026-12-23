@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { Cable, Info, ScrollText, Settings as SettingsIcon } from "@lucide/vue";
+import appIcon from "../assets/app-icon.png";
 import type { DesktopApp } from "../composables/useDesktopApp";
 import SidebarAccountMenu from "./SidebarAccountMenu.vue";
 
@@ -9,7 +10,7 @@ defineProps<{ app: DesktopApp }>();
 <template>
   <aside class="sidebar">
     <div class="brand">
-      <div class="brand-mark" aria-hidden="true">D</div>
+      <img class="brand-mark" :src="appIcon" alt="" aria-hidden="true" />
       <div class="brand-copy">
         <div class="brand-name">DevEco Bridge</div>
         <div class="brand-sub">本机 AI 代理</div>

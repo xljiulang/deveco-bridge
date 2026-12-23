@@ -2,6 +2,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref } from "vue";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   activateAccount,
+  dismissError as dismissErrorApi,
   getLogs,
   getSnapshot,
   listHttpTraces,
@@ -17,7 +18,7 @@ import {
   startLogin,
   stopGateway,
 } from "../api";
-import { formatError } from "../format";
+import { formatError, settingsEqual, validatePort } from "../format";
 import type {
   AppSnapshot,
   HttpTraceSummary,
@@ -58,6 +59,7 @@ export function useDesktopApp() {
   let quotaTimer: number | undefined;
   let quotaRefreshing = false;
   let settingsHydrated = false;
+  let refreshGeneration = 0;
 
   const accountConnected = computed(
     () => snapshot.value?.account.state === "connected",
@@ -85,11 +87,7 @@ export function useDesktopApp() {
   const settingsDirty = computed(() => {
     const saved = snapshot.value?.settings;
     if (!saved) return false;
-    return (
-      saved.localPort !== Number(settingsDraft.localPort) ||
-      saved.httpLogFilter !== settingsDraft.httpLogFilter ||
-      saved.launchAtLogin !== settingsDraft.launchAtLogin
-    );
+    return !settingsEqual(settingsDraft, saved);
   });
   const statusLabel = computed(() => {
     const account = snapshot.value?.account.state;
@@ -126,8 +124,10 @@ export function useDesktopApp() {
   }
 
   async function refresh() {
+    const generation = ++refreshGeneration;
     try {
       const next = await getSnapshot();
+      if (generation !== refreshGeneration) return;
       const shouldSyncDraft = !settingsHydrated || !settingsDirty.value;
       snapshot.value = next;
       if (shouldSyncDraft) {
@@ -137,17 +137,40 @@ export function useDesktopApp() {
       if (next.account.error) error.value = next.account.error;
       if (next.gateway.error) error.value = next.gateway.error;
     } catch (cause) {
+      if (generation !== refreshGeneration) return;
       error.value = formatError(cause);
     }
   }
 
-  function showNotice(message: string) {
-    notice.value = message;
+  async function dismissError() {
+    refreshGeneration += 1;
+    error.value = null;
+    try {
+      snapshot.value = await dismissErrorApi();
+    } catch (cause) {
+      error.value = formatError(cause);
+    }
+  }
+
+  function clearNotice() {
     if (noticeTimer) window.clearTimeout(noticeTimer);
+    noticeTimer = undefined;
+    notice.value = null;
+  }
+
+  function showNotice(message: string) {
+    clearNotice();
+    notice.value = message;
     noticeTimer = window.setTimeout(() => {
-      notice.value = null;
-      noticeTimer = undefined;
+      clearNotice();
     }, 3000);
+  }
+
+  function clearTransientFeedback() {
+    clearNotice();
+    if (copiedTimer) window.clearTimeout(copiedTimer);
+    copiedTimer = undefined;
+    copiedKey.value = null;
   }
 
   async function run(action: () => Promise<unknown>, success?: string) {
@@ -238,8 +261,9 @@ export function useDesktopApp() {
 
   async function save() {
     const port = Number(settingsDraft.localPort);
-    if (!Number.isInteger(port) || port < 1 || port > 65535) {
-      error.value = "监听端口必须在 1 到 65535 之间";
+    const validation = validatePort(port);
+    if (validation) {
+      error.value = validation;
       return;
     }
     await run(async () => {
@@ -282,6 +306,7 @@ export function useDesktopApp() {
   }
 
   async function openLogs() {
+    clearTransientFeedback();
     tab.value = "logs";
     await Promise.all([loadLogs(), loadHttpTraces()]);
   }
@@ -315,14 +340,17 @@ export function useDesktopApp() {
   }
 
   function openConnect() {
+    clearTransientFeedback();
     tab.value = "connect";
   }
 
   function openSettings() {
+    clearTransientFeedback();
     tab.value = "settings";
   }
 
   function openAbout() {
+    clearTransientFeedback();
     tab.value = "about";
   }
 
@@ -410,6 +438,8 @@ export function useDesktopApp() {
     openSettings,
     openAbout,
     refresh,
+    dismissError,
+    clearNotice,
   });
 }
 

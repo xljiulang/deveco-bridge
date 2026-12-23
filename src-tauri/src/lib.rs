@@ -9,18 +9,28 @@ pub use state::{AppSnapshot, DesktopState};
 
 pub fn run() {
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if deveco_bridge::lifecycle::is_shutdown_for_update(args.iter()) {
+                commands::exit_with_shutdown(app.clone());
+                return;
+            }
             tray::show_main_window(app);
         }))
         .plugin(tauri_plugin_autostart::init(
             MacosLauncher::LaunchAgent,
-            None,
+            Some(vec![deveco_bridge::lifecycle::AUTOSTART_ARG]),
         ))
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
+            let lifecycle_mutex = deveco_bridge::lifecycle::AppLifecycleMutex::acquire()
+                .map_err(std::io::Error::other)?;
+            if deveco_bridge::lifecycle::is_shutdown_for_update(std::env::args()) {
+                commands::exit_with_shutdown(app.handle().clone());
+                return Ok(());
+            }
             tray::setup(app)?;
-            let state = state::initialize_state()?;
+            let state = state::initialize_state(lifecycle_mutex)?;
             app.manage(state.clone());
             let app_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -31,7 +41,7 @@ pub fn run() {
                 commands::refresh_account_data(&state).await;
                 let _ = app_handle.emit("deveco-bridge://snapshot", ());
             });
-            if !std::env::args().any(|arg| arg == "--autostart") {
+            if !deveco_bridge::lifecycle::is_autostart(std::env::args()) {
                 tray::show_main_window(app.handle());
             }
             Ok(())
@@ -46,6 +56,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_snapshot,
+            commands::dismiss_error,
             commands::save_settings,
             commands::start_login,
             commands::logout,

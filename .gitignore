@@ -4,3 +4,4 @@
 /ui/dist/
 *.log
 .playwright-cli/
+!installer/runtime/vcruntime140.dll

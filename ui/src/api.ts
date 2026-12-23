@@ -8,6 +8,7 @@ import type {
 } from "./types";
 
 export const getSnapshot = () => invoke<AppSnapshot>("get_snapshot");
+export const dismissError = () => invoke<AppSnapshot>("dismiss_error");
 export const saveSettings = (settings: Settings) =>
   invoke<AppSnapshot>("save_settings", { settings });
 export const startLogin = () => invoke<AccountStatus>("start_login");
