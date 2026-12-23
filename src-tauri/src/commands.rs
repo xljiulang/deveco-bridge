@@ -27,6 +27,10 @@ impl CommandError {
     }
 }
 
+pub(crate) async fn emit_state(app: &AppHandle, state: &DesktopState) {
+    let _ = app.emit("app://state", state.snapshot().await);
+}
+
 pub use crate::file_commands::exit_with_shutdown;
 
 #[tauri::command]
@@ -177,7 +181,7 @@ pub async fn start_login(
             })
             .await;
         if finished.is_some() {
-            let _ = app.emit("deveco-bridge://snapshot", ());
+            emit_state(&app, &state_for_task).await;
         }
     });
     Ok(AccountStatus {
@@ -226,7 +230,7 @@ pub async fn cancel_login(
     if cancelled {
         state.account.reset_login_state();
     }
-    let _ = app.emit("deveco-bridge://snapshot", ());
+    emit_state(&app, &state).await;
     Ok(state.account.status())
 }
 
@@ -243,7 +247,7 @@ pub async fn logout(
                 .logout()
                 .map_err(|error| CommandError::new("logout_failed", error.user_message()))?;
             *state.quota.write().await = None;
-            let _ = app.emit("deveco-bridge://snapshot", ());
+            emit_state(&app, &state).await;
             Ok(status)
         })
         .await
@@ -266,7 +270,7 @@ pub async fn activate_account(
                 })?;
             *state.quota.write().await = None;
             refresh_account_data(&state).await;
-            let _ = app.emit("deveco-bridge://snapshot", ());
+            emit_state(&app, &state).await;
             Ok(state.account.status())
         })
         .await
@@ -287,7 +291,7 @@ pub async fn remove_account(
             if state.account.status().state != deveco_bridge::account::AccountState::Connected {
                 *state.quota.write().await = None;
             }
-            let _ = app.emit("deveco-bridge://snapshot", ());
+            emit_state(&app, &state).await;
             Ok(())
         })
         .await
@@ -306,7 +310,7 @@ pub async fn start_gateway(
     state
         .logger
         .log("info", format!("本机网关已启动，端口 {port}"));
-    let _ = app.emit("deveco-bridge://snapshot", ());
+    emit_state(&app, &state).await;
     Ok(state.snapshot().await)
 }
 
@@ -317,7 +321,7 @@ pub async fn stop_gateway(
 ) -> Result<AppSnapshot, CommandError> {
     state.stop_gateway().await;
     state.logger.log("info", "本机网关已停止");
-    let _ = app.emit("deveco-bridge://snapshot", ());
+    emit_state(&app, &state).await;
     Ok(state.snapshot().await)
 }
 
@@ -327,7 +331,7 @@ pub async fn refresh_models(
     state: State<'_, Arc<DesktopState>>,
 ) -> Result<AppSnapshot, CommandError> {
     refresh_account_data(&state).await;
-    let _ = app.emit("deveco-bridge://snapshot", ());
+    emit_state(&app, &state).await;
     Ok(state.snapshot().await)
 }
 
@@ -342,7 +346,7 @@ pub async fn refresh_quota(
             if matches!(error, AccountError::SessionExpired(_)) {
                 *state.quota.write().await = None;
             }
-            let _ = app.emit("deveco-bridge://snapshot", ());
+            emit_state(&app, &state).await;
             return Err(CommandError::new("account_required", error.user_message()));
         }
     };
@@ -366,16 +370,16 @@ pub async fn refresh_quota(
         Ok(quota) => quota,
         Err(error) => {
             record_session_error(&state, &error, Some(&user_name), Some(revision)).await;
-            let _ = app.emit("deveco-bridge://snapshot", ());
+            emit_state(&app, &state).await;
             return Err(CommandError::new("quota_failed", error.user_message()));
         }
     };
     if !account_is_current(&state, &user_name, Some(revision)) {
-        let _ = app.emit("deveco-bridge://snapshot", ());
+        emit_state(&app, &state).await;
         return Ok(state.snapshot().await);
     }
     *state.quota.write().await = Some(quota);
-    let _ = app.emit("deveco-bridge://snapshot", ());
+    emit_state(&app, &state).await;
     Ok(state.snapshot().await)
 }
 

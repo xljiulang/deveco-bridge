@@ -142,19 +142,23 @@ export function useDesktopApp() {
     settingsDraft.launchAtLogin = settings.launchAtLogin;
   }
 
+  function applySnapshotState(next: AppSnapshot) {
+    const shouldSyncDraft = !settingsHydrated || !settingsDirty.value;
+    snapshot.value = next;
+    if (shouldSyncDraft) {
+      applySettingsDraft(next.settings);
+      settingsHydrated = true;
+    }
+    applySnapshot(next.gateway.error ?? next.account.error ?? null);
+    refreshGeneration += 1;
+  }
+
   async function refresh() {
     const generation = ++refreshGeneration;
     try {
       const next = await getSnapshot();
       if (generation !== refreshGeneration) return;
-      const shouldSyncDraft = !settingsHydrated || !settingsDirty.value;
-      snapshot.value = next;
-      if (shouldSyncDraft) {
-        applySettingsDraft(next.settings);
-        settingsHydrated = true;
-      }
-      const nextSnapshotError = next.gateway.error ?? next.account.error ?? null;
-      applySnapshot(nextSnapshotError);
+      applySnapshotState(next);
     } catch (cause) {
       if (generation !== refreshGeneration) return;
       setRefreshFailure(formatError(cause));
@@ -165,7 +169,7 @@ export function useDesktopApp() {
     refreshGeneration += 1;
     clearAll();
     try {
-      snapshot.value = await dismissErrorApi();
+      applySnapshotState(await dismissErrorApi());
     } catch (cause) {
       report(formatError(cause));
     }
@@ -331,8 +335,8 @@ export function useDesktopApp() {
       void refreshQuotaQuietly();
     }
     await Promise.all([loadLogs(), loadHttpTraces()]);
-    unlisten = await listen("deveco-bridge://snapshot", () => {
-      void refresh();
+    unlisten = await listen<AppSnapshot>("app://state", (event) => {
+      applySnapshotState(event.payload);
       if (tab.value === "logs") {
         void loadLogs();
         void loadHttpTraces();

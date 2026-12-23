@@ -115,6 +115,25 @@ describe("useDesktopApp", () => {
     wrapper.unmount();
   });
 
+  it("applies complete app state events without re-fetching", async () => {
+    let handler: ((event: { payload: AppSnapshot }) => void) | undefined;
+    mocks.listen.mockImplementationOnce(
+      (_event: string, callback: (event: { payload: AppSnapshot }) => void) => {
+        handler = callback;
+        return Promise.resolve(() => undefined);
+      },
+    );
+    const wrapper = mount(Harness);
+    await flushPromises();
+    handler?.({ payload: snapshot({ version: "pushed" }) });
+    await flushPromises();
+    const app = (wrapper.vm as unknown as { app: ReturnType<typeof useDesktopApp> }).app;
+
+    expect(app.snapshot?.version).toBe("pushed");
+    expect(mocks.getSnapshot).toHaveBeenCalledTimes(1);
+    wrapper.unmount();
+  });
+
   it("refreshes quota every minute while visible and refreshes on visibility restore", async () => {
     const wrapper = mount(Harness);
     await flushPromises();

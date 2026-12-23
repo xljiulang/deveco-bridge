@@ -5,7 +5,7 @@ mod login;
 mod state;
 mod tray;
 
-use tauri::{Emitter, Manager};
+use tauri::Manager;
 use tauri_plugin_autostart::MacosLauncher;
 
 pub use state::{AppSnapshot, DesktopState};
@@ -43,7 +43,7 @@ pub fn run() {
                 let app_handle = app_handle_for_expiry.clone();
                 tauri::async_runtime::spawn(async move {
                     *state.quota.write().await = None;
-                    let _ = app_handle.emit("deveco-bridge://snapshot", ());
+                    commands::emit_state(&app_handle, &state).await;
                 });
             });
             app.manage(state.clone());
@@ -54,7 +54,7 @@ pub fn run() {
                     *state.gateway_error.lock().await = Some(error);
                 }
                 commands::refresh_account_data(&state).await;
-                let _ = app_handle.emit("deveco-bridge://snapshot", ());
+                commands::emit_state(&app_handle, &state).await;
             });
             if !deveco_bridge::lifecycle::is_autostart(std::env::args()) {
                 tray::show_main_window(app.handle());
