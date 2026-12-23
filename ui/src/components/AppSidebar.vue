@@ -2,9 +2,10 @@
 import { Cable, Info, ScrollText, Settings as SettingsIcon } from "@lucide/vue";
 import appIcon from "../assets/app-icon.png";
 import SidebarAccountMenu from "./SidebarAccountMenu.vue";
-import { injectAppContext } from "../stores/appContext";
+import { useSessionStore, useUiStore } from "../stores/domainStores";
 
-const app = injectAppContext();
+const session = useSessionStore();
+const ui = useUiStore();
 </script>
 
 <template>
@@ -19,31 +20,31 @@ const app = injectAppContext();
 
     <nav class="nav" aria-label="主导航">
       <button
-        :class="{ active: app.tab === 'connect' }"
-        :aria-current="app.tab === 'connect' ? 'page' : undefined"
-        @click="app.openConnect"
+        :class="{ active: ui.tab === 'connect' }"
+        :aria-current="ui.tab === 'connect' ? 'page' : undefined"
+        @click="ui.openConnect"
       >
         <Cable :size="16" /><span>连接</span>
-        <span class="nav-status" :class="{ live: app.ready }" aria-hidden="true" />
+        <span class="nav-status" :class="{ live: session.ready }" aria-hidden="true" />
       </button>
       <button
-        :class="{ active: app.tab === 'settings' }"
-        :aria-current="app.tab === 'settings' ? 'page' : undefined"
-        @click="app.openSettings"
+        :class="{ active: ui.tab === 'settings' }"
+        :aria-current="ui.tab === 'settings' ? 'page' : undefined"
+        @click="ui.openSettings"
       >
         <SettingsIcon :size="16" /><span>设置</span>
       </button>
       <button
-        :class="{ active: app.tab === 'logs' }"
-        :aria-current="app.tab === 'logs' ? 'page' : undefined"
-        @click="app.openLogs"
+        :class="{ active: ui.tab === 'logs' }"
+        :aria-current="ui.tab === 'logs' ? 'page' : undefined"
+        @click="ui.openLogs"
       >
         <ScrollText :size="16" /><span>日志</span>
       </button>
       <button
-        :class="{ active: app.tab === 'about' }"
-        :aria-current="app.tab === 'about' ? 'page' : undefined"
-        @click="app.openAbout"
+        :class="{ active: ui.tab === 'about' }"
+        :aria-current="ui.tab === 'about' ? 'page' : undefined"
+        @click="ui.openAbout"
       >
         <Info :size="16" /><span>关于</span>
       </button>

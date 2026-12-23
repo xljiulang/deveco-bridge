@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { ExternalLink, Info } from "@lucide/vue";
-import { injectAppContext } from "../stores/appContext";
+import { useSessionStore } from "../stores/domainStores";
 
-const app = injectAppContext();
+const session = useSessionStore();
 </script>
 
 <template>
@@ -28,17 +28,17 @@ const app = injectAppContext();
       <dl>
         <div>
           <dt>版本</dt>
-          <dd><code>{{ app.snapshot?.version || "0.1.0" }}</code></dd>
+          <dd><code>{{ session.snapshot?.version || "0.1.0" }}</code></dd>
         </div>
         <div><dt>运行方式</dt><dd>Tauri 桌面客户端</dd></div>
-        <div><dt>本机端点</dt><dd><code>{{ app.baseUrl }}</code></dd></div>
+        <div><dt>本机端点</dt><dd><code>{{ session.baseUrl }}</code></dd></div>
         <div>
           <dt>项目主页</dt>
           <dd>
             <button
               type="button"
               class="inline-link project-home-action"
-              @click="app.openProjectHome"
+              @click="session.openProjectHome"
             >
               <ExternalLink :size="14" aria-hidden="true" />
               项目主页
