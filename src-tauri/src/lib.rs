@@ -35,16 +35,18 @@ pub fn run() {
             tray::setup(app)?;
             let state = state::initialize_state(lifecycle_mutex)?;
             let state_weak = std::sync::Arc::downgrade(&state);
-            let app_handle_for_expiry = app.handle().clone();
-            state.account.set_session_expired_listener(move || {
-                let Some(state) = state_weak.upgrade() else {
-                    return;
-                };
-                let app_handle = app_handle_for_expiry.clone();
-                tauri::async_runtime::spawn(async move {
-                    *state.quota.write().await = None;
-                    commands::emit_state(&app_handle, &state).await;
-                });
+            let app_handle_for_events = app.handle().clone();
+            let mut account_events = state.account.subscribe_events();
+            tauri::async_runtime::spawn(async move {
+                while let Ok(event) = account_events.recv().await {
+                    let Some(state) = state_weak.upgrade() else {
+                        break;
+                    };
+                    if event == deveco_bridge::account::AccountEvent::SessionExpired {
+                        *state.quota.write().await = None;
+                    }
+                    commands::emit_state(&app_handle_for_events, &state).await;
+                }
             });
             app.manage(state.clone());
             let app_handle = app.handle().clone();

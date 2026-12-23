@@ -1,7 +1,7 @@
 use super::model::{AccountState, AccountStatus, LoginResult, SavedAccount, StoredAccount};
 use super::store::{state_for, AccountBook, AccountStore};
-use super::AccountError;
 use super::LoginState;
+use super::{AccountError, AccountEvent};
 use chrono::Utc;
 use std::sync::{Arc, Mutex};
 
@@ -27,6 +27,7 @@ pub struct AccountService {
     pub(super) refresh_lock: tokio::sync::Mutex<()>,
     pub(super) session_expired_listener: Mutex<Option<SessionExpiredListener>>,
     pub(super) login_state: LoginState,
+    events: tokio::sync::broadcast::Sender<AccountEvent>,
 }
 
 impl AccountService {
@@ -89,6 +90,7 @@ impl AccountService {
             refresh_lock: tokio::sync::Mutex::new(()),
             session_expired_listener: Mutex::new(None),
             login_state: LoginState::default(),
+            events: tokio::sync::broadcast::channel(64).0,
         }
     }
 
@@ -117,6 +119,7 @@ impl AccountService {
         self.store.save_book(&runtime.book)?;
         runtime.status = status_from_account(&stored, None);
         runtime.revision = runtime.revision.wrapping_add(1);
+        self.emit_event(AccountEvent::Changed);
         Ok(runtime.status.clone())
     }
 
@@ -136,6 +139,7 @@ impl AccountService {
         self.store.save_book(&runtime.book)?;
         runtime.status = status_from_account(&account, None);
         runtime.revision = runtime.revision.wrapping_add(1);
+        self.emit_event(AccountEvent::Changed);
         Ok(runtime.status.clone())
     }
 
@@ -148,6 +152,7 @@ impl AccountService {
         self.store.save_book(&runtime.book)?;
         runtime.status = AccountStatus::default();
         runtime.revision = runtime.revision.wrapping_add(1);
+        self.emit_event(AccountEvent::Changed);
         Ok(runtime.status.clone())
     }
 
@@ -174,7 +179,11 @@ impl AccountService {
             runtime.status = AccountStatus::default();
         }
         runtime.revision = runtime.revision.wrapping_add(1);
-        self.store.save_book(&runtime.book)
+        let result = self.store.save_book(&runtime.book);
+        if result.is_ok() {
+            self.emit_event(AccountEvent::Changed);
+        }
+        result
     }
 
     pub fn status(&self) -> AccountStatus {
@@ -192,6 +201,7 @@ impl AccountService {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         runtime.status.error = None;
+        self.emit_event(AccountEvent::Changed);
         runtime.status.clone()
     }
 
@@ -210,6 +220,7 @@ impl AccountService {
                 ..AccountStatus::default()
             };
         }
+        self.emit_event(AccountEvent::Changed);
         runtime.status.clone()
     }
 
@@ -223,6 +234,7 @@ impl AccountService {
         } else {
             runtime.status.error = None;
         }
+        self.emit_event(AccountEvent::Changed);
         runtime.status.clone()
     }
 
@@ -271,6 +283,14 @@ impl AccountService {
 
     pub fn login_state(&self) -> &LoginState {
         &self.login_state
+    }
+
+    pub fn subscribe_events(&self) -> tokio::sync::broadcast::Receiver<AccountEvent> {
+        self.events.subscribe()
+    }
+
+    pub(super) fn emit_event(&self, event: AccountEvent) {
+        let _ = self.events.send(event);
     }
 }
 

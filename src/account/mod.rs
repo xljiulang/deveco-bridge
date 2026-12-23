@@ -19,6 +19,12 @@ use std::sync::Arc;
 pub const ACCESS_TOKEN_TTL_MS: i64 = 30 * 60 * 1000;
 pub const ACCESS_TOKEN_REFRESH_LEEWAY_MS: i64 = 5 * 60 * 1000;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccountEvent {
+    Changed,
+    SessionExpired,
+}
+
 #[derive(Debug, Clone)]
 pub enum AccountError {
     Storage(String),

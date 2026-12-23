@@ -3,7 +3,7 @@ use super::manager::{
     IssuedAccessToken, CLEANUP_PERSISTENCE_WARNING,
 };
 use super::model::{AccountState, AccountStatus, RefreshResult};
-use super::{AccountError, ACCESS_TOKEN_REFRESH_LEEWAY_MS};
+use super::{AccountError, AccountEvent, ACCESS_TOKEN_REFRESH_LEEWAY_MS};
 use std::future::Future;
 use std::sync::Arc;
 
@@ -197,6 +197,7 @@ impl AccountService {
         stored.is_real_name = refreshed.is_real_name;
         runtime.status = status_from_account(stored, None);
         self.store.save_book(&runtime.book)?;
+        self.emit_event(AccountEvent::Changed);
         Ok(refreshed.access_token)
     }
 
@@ -243,6 +244,7 @@ impl AccountService {
                 expires_at: None,
             };
         }
+        self.emit_event(AccountEvent::SessionExpired);
         let listener = self
             .session_expired_listener
             .lock()
