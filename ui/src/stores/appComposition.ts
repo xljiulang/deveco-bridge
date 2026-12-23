@@ -15,22 +15,22 @@ import {
   stopGateway,
 } from "../api";
 import { formatError, validatePort } from "../format";
-import { useLogsData } from "./useLogsData";
-import { useNoticeState } from "./useNoticeState";
-import { useQuotaState } from "./useQuotaState";
-import { useSessionState } from "./useSessionState";
+import { useLogsData } from "../composables/useLogsData";
+import { useNoticeState } from "../composables/useNoticeState";
+import { useQuotaState } from "../composables/useQuotaState";
+import { useSessionState } from "../composables/useSessionState";
 import type {
   AppSnapshot,
   LogLevelFilter,
 } from "../types";
 
-export type Tab = "connect" | "settings" | "logs" | "about";
-export type { LogMode } from "./useLogsData";
+export type AppTab = "connect" | "settings" | "logs" | "about";
+export type { LogMode } from "../composables/useLogsData";
 export const PROJECT_HOME_URL =
   "https://github.com/xljiulang/deveco-bridge";
 
-export function useDesktopApp() {
-  const tab = ref<Tab>("connect");
+export function useAppComposition() {
+  const tab = ref<AppTab>("connect");
   const busy = ref(false);
   const {
     snapshot,
@@ -350,4 +350,5 @@ export function useDesktopApp() {
   });
 }
 
-export type DesktopApp = ReturnType<typeof useDesktopApp>;
+export type AppComposition = ReturnType<typeof useAppComposition>;
+

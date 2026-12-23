@@ -1,6 +1,6 @@
 import { mountWithAppProps as mount } from "../test-utils";
 import { describe, expect, it, vi } from "vitest";
-import { PROJECT_HOME_URL } from "../composables/useDesktopApp";
+import { PROJECT_HOME_URL } from "../stores/appComposition";
 import AboutView from "./AboutView.vue";
 
 describe("AboutView", () => {
@@ -33,3 +33,4 @@ describe("AboutView", () => {
     expect(PROJECT_HOME_URL).toBe("https://github.com/xljiulang/deveco-bridge");
   });
 });
+

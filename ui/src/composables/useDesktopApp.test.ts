@@ -36,7 +36,7 @@ vi.mock("@tauri-apps/api/event", () => ({
   listen: mocks.listen,
 }));
 
-import { useDesktopApp } from "./useDesktopApp";
+import { useAppComposition } from "../stores/appComposition";
 import type { AppSnapshot } from "../types";
 
 function snapshot(overrides: Partial<AppSnapshot> = {}): AppSnapshot {
@@ -78,14 +78,14 @@ function snapshot(overrides: Partial<AppSnapshot> = {}): AppSnapshot {
 
 const Harness = defineComponent({
   setup() {
-    const app = useDesktopApp();
+    const app = useAppComposition();
     return { app };
   },
   template:
     '<div :data-dirty="app.settingsDirty" :data-port="app.settingsDraft.localPort" :data-launch="app.settingsDraft.launchAtLogin"></div>',
 });
 
-describe("useDesktopApp", () => {
+describe("useAppComposition", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.clearAllMocks();
@@ -127,7 +127,7 @@ describe("useDesktopApp", () => {
     await flushPromises();
     handler?.({ payload: snapshot({ version: "pushed" }) });
     await flushPromises();
-    const app = (wrapper.vm as unknown as { app: ReturnType<typeof useDesktopApp> }).app;
+    const app = (wrapper.vm as unknown as { app: ReturnType<typeof useAppComposition> }).app;
 
     expect(app.snapshot?.version).toBe("pushed");
     expect(mocks.getSnapshot).toHaveBeenCalledTimes(1);
@@ -171,7 +171,7 @@ describe("useDesktopApp", () => {
     );
     const wrapper = mount(Harness);
     await flushPromises();
-    const app = (wrapper.vm as unknown as { app: ReturnType<typeof useDesktopApp> }).app;
+    const app = (wrapper.vm as unknown as { app: ReturnType<typeof useAppComposition> }).app;
 
     const pending = app.refreshQuotaNow();
     expect(app.quotaLoading).toBe(true);
@@ -195,7 +195,7 @@ describe("useDesktopApp", () => {
 
     const wrapper = mount(Harness);
     await flushPromises();
-    const app = (wrapper.vm as unknown as { app: ReturnType<typeof useDesktopApp> }).app;
+    const app = (wrapper.vm as unknown as { app: ReturnType<typeof useAppComposition> }).app;
 
     expect(app.logFilter).toBe("all");
     expect(app.filteredLogs.map((entry) => entry.message)).toEqual([
@@ -228,7 +228,7 @@ describe("useDesktopApp", () => {
 
     const wrapper = mount(Harness);
     await flushPromises();
-    const app = (wrapper.vm as unknown as { app: ReturnType<typeof useDesktopApp> }).app;
+    const app = (wrapper.vm as unknown as { app: ReturnType<typeof useAppComposition> }).app;
 
     const first = app.refresh();
     const second = app.refresh();
@@ -254,7 +254,7 @@ describe("useDesktopApp", () => {
     );
     const wrapper = mount(Harness);
     await flushPromises();
-    const app = (wrapper.vm as unknown as { app: ReturnType<typeof useDesktopApp> }).app;
+    const app = (wrapper.vm as unknown as { app: ReturnType<typeof useAppComposition> }).app;
 
     expect(app.error).toBe("华为登录已失效，请重新登录");
     await app.refresh();
@@ -267,7 +267,7 @@ describe("useDesktopApp", () => {
     mocks.getSnapshot.mockRejectedValueOnce(new Error("IPC 失败"));
     const wrapper = mount(Harness);
     await flushPromises();
-    const app = (wrapper.vm as unknown as { app: ReturnType<typeof useDesktopApp> }).app;
+    const app = (wrapper.vm as unknown as { app: ReturnType<typeof useAppComposition> }).app;
 
     expect(app.error).toBe("IPC 失败");
     await app.refresh();
@@ -288,7 +288,7 @@ describe("useDesktopApp", () => {
     );
     const wrapper = mount(Harness);
     await flushPromises();
-    const app = (wrapper.vm as unknown as { app: ReturnType<typeof useDesktopApp> }).app;
+    const app = (wrapper.vm as unknown as { app: ReturnType<typeof useAppComposition> }).app;
 
     app.error = "监听端口必须在 1 到 65535 之间";
     await app.refresh();
@@ -300,7 +300,7 @@ describe("useDesktopApp", () => {
   it("surfaces component errors without treating them as snapshot state", async () => {
     const wrapper = mount(Harness);
     await flushPromises();
-    const app = (wrapper.vm as unknown as { app: ReturnType<typeof useDesktopApp> }).app;
+    const app = (wrapper.vm as unknown as { app: ReturnType<typeof useAppComposition> }).app;
 
     app.reportError("复制失败，请检查剪贴板权限");
     await app.refresh();
@@ -312,7 +312,7 @@ describe("useDesktopApp", () => {
   it("clears a log loading error after a later successful refresh", async () => {
     const wrapper = mount(Harness);
     await flushPromises();
-    const app = (wrapper.vm as unknown as { app: ReturnType<typeof useDesktopApp> }).app;
+    const app = (wrapper.vm as unknown as { app: ReturnType<typeof useAppComposition> }).app;
 
     mocks.getLogs.mockRejectedValueOnce(new Error("日志读取失败"));
     await app.loadLogs();
@@ -326,7 +326,7 @@ describe("useDesktopApp", () => {
   it("cancels browser login and reports the outcome", async () => {
     const wrapper = mount(Harness);
     await flushPromises();
-    const app = (wrapper.vm as unknown as { app: ReturnType<typeof useDesktopApp> }).app;
+    const app = (wrapper.vm as unknown as { app: ReturnType<typeof useAppComposition> }).app;
 
     await app.cancelLogin();
 
@@ -338,7 +338,7 @@ describe("useDesktopApp", () => {
   it("dismisses backend errors through the command", async () => {
     const wrapper = mount(Harness);
     await flushPromises();
-    const app = (wrapper.vm as unknown as { app: ReturnType<typeof useDesktopApp> }).app;
+    const app = (wrapper.vm as unknown as { app: ReturnType<typeof useAppComposition> }).app;
 
     app.error = "persistent error";
     await app.dismissError();
@@ -348,3 +348,4 @@ describe("useDesktopApp", () => {
     wrapper.unmount();
   });
 });
+

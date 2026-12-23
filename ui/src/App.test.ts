@@ -30,8 +30,8 @@ const mocks = vi.hoisted(() => ({
   },
 }));
 
-vi.mock("./composables/useDesktopApp", () => ({
-  useDesktopApp: () => mocks.app,
+vi.mock("./stores/appComposition", () => ({
+  useAppComposition: () => mocks.app,
 }));
 
 import App from "./App.vue";
@@ -66,3 +66,4 @@ describe("App", () => {
     wrapper.unmount();
   });
 });
+

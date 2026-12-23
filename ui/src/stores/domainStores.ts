@@ -1,8 +1,8 @@
 import { inject, provide } from "vue";
-import type { DesktopApp } from "../composables/useDesktopApp";
+import type { AppComposition } from "./appComposition";
 
 export type SessionStore = Pick<
-  DesktopApp,
+  AppComposition,
   | "snapshot"
   | "accountConnected"
   | "ready"
@@ -28,7 +28,7 @@ export type SessionStore = Pick<
   | "openProjectHome"
 >;
 export type AccountStore = Pick<
-  DesktopApp,
+  AppComposition,
   | "accounts"
   | "accountConnected"
   | "accountBusy"
@@ -42,7 +42,7 @@ export type AccountStore = Pick<
   | "requestRemoveAccount"
 >;
 export type LogsStore = Pick<
-  DesktopApp,
+  AppComposition,
   | "logMode"
   | "logFilter"
   | "logLevelOptions"
@@ -59,11 +59,11 @@ export type LogsStore = Pick<
   | "snapshot"
 >;
 export type QuotaStore = Pick<
-  DesktopApp,
+  AppComposition,
   "quotaBucket" | "quotaLoading" | "quotaState" | "refreshQuotaNow"
 >;
 export type UiStore = Pick<
-  DesktopApp,
+  AppComposition,
   | "tab"
   | "openConnect"
   | "openSettings"
@@ -81,7 +81,7 @@ export const DOMAIN_KEYS = {
 } as const;
 
 function sliceStore<T extends object>(
-  app: DesktopApp,
+  app: AppComposition,
   keys: readonly (keyof T)[],
 ): T {
   const store: Record<PropertyKey, unknown> = {};
@@ -126,7 +126,7 @@ export interface AppStores {
   ui: UiStore;
 }
 
-export function createDomainStores(app: DesktopApp): AppStores {
+export function createDomainStores(app: AppComposition): AppStores {
   return {
     session: sliceStore<SessionStore>(app, SESSION_FIELDS),
     account: sliceStore<AccountStore>(app, ACCOUNT_FIELDS),
@@ -157,3 +157,4 @@ export const useAccountStore = () => injectStore<AccountStore>(DOMAIN_KEYS.accou
 export const useLogsStore = () => injectStore<LogsStore>(DOMAIN_KEYS.logs);
 export const useQuotaStore = () => injectStore<QuotaStore>(DOMAIN_KEYS.quota);
 export const useUiStore = () => injectStore<UiStore>(DOMAIN_KEYS.ui);
+

@@ -7,10 +7,10 @@ import ConnectView from "./components/ConnectView.vue";
 import SettingsView from "./components/SettingsView.vue";
 import LogsView from "./components/LogsView.vue";
 import AboutView from "./components/AboutView.vue";
-import { useDesktopApp } from "./composables/useDesktopApp";
+import { useAppComposition } from "./stores/appComposition";
 import { createDomainStores, provideDomainStores } from "./stores/domainStores";
 
-const app = useDesktopApp();
+const app = useAppComposition();
 provideDomainStores(createDomainStores(app));
 </script>
 
@@ -55,3 +55,4 @@ provideDomainStores(createDomainStores(app));
     @confirm="app.confirmRemoveAccount"
   />
 </template>
+
