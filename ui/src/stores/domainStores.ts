@@ -65,11 +65,19 @@ export type QuotaStore = Pick<
 export type UiStore = Pick<
   AppComposition,
   | "tab"
+  | "error"
+  | "notice"
+  | "pendingRemoval"
+  | "busy"
   | "openConnect"
   | "openSettings"
   | "openLogs"
   | "openAbout"
   | "reportError"
+  | "dismissError"
+  | "clearNotice"
+  | "cancelRemoveAccount"
+  | "confirmRemoveAccount"
 >;
 
 export const DOMAIN_KEYS = {
@@ -115,7 +123,9 @@ const QUOTA_FIELDS: (keyof QuotaStore)[] = [
   "quotaBucket", "quotaLoading", "quotaState", "refreshQuotaNow",
 ];
 const UI_FIELDS: (keyof UiStore)[] = [
-  "tab", "openConnect", "openSettings", "openLogs", "openAbout", "reportError",
+  "tab", "error", "notice", "pendingRemoval", "busy", "openConnect",
+  "openSettings", "openLogs", "openAbout", "reportError", "dismissError",
+  "clearNotice", "cancelRemoveAccount", "confirmRemoveAccount",
 ];
 
 export interface AppStores {
