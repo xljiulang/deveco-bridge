@@ -21,6 +21,7 @@ pub(crate) async fn refresh_account_data(state: &DesktopState) {
         }
     };
     let user_name = issued.user_name.clone();
+    let revision = issued.revision;
     let local_version = state.catalog.read().await.version;
     let client = state.client.clone();
     let cache_path = deveco_bridge::paths::model_cache_path();
@@ -44,7 +45,7 @@ pub(crate) async fn refresh_account_data(state: &DesktopState) {
     .await;
     match models {
         Ok(catalog) => {
-            if !account_is_current(state, &user_name) {
+            if !account_is_current(state, &user_name, Some(revision)) {
                 return;
             }
             *state.catalog.write().await = catalog.clone();
@@ -54,7 +55,7 @@ pub(crate) async fn refresh_account_data(state: &DesktopState) {
             state.logger.log("info", "模型目录已刷新");
         }
         Err(error) => {
-            record_session_error(state, &error, Some(&user_name)).await;
+            record_session_error(state, &error, Some(&user_name), Some(revision)).await;
             state
                 .logger
                 .log("warn", format!("刷新模型目录失败: {error}"));
@@ -66,13 +67,14 @@ pub(crate) async fn refresh_account_data(state: &DesktopState) {
     let issued = match acquire_access_token(state, Some(&user_name), false).await {
         Ok(issued) => issued,
         Err(error) => {
-            record_session_error(state, &error, Some(&user_name)).await;
+            record_session_error(state, &error, Some(&user_name), None).await;
             state
                 .logger
                 .log("warn", format!("读取访问 Token 失败: {error}"));
             return;
         }
     };
+    let quota_revision = issued.revision;
     let client = state.client.clone();
     let quota = retry_after_invalid_token(
         issued.token,
@@ -89,14 +91,14 @@ pub(crate) async fn refresh_account_data(state: &DesktopState) {
     .await;
     match quota {
         Ok(quota) => {
-            if !account_is_current(state, &user_name) {
+            if !account_is_current(state, &user_name, Some(quota_revision)) {
                 return;
             }
             *state.quota.write().await = Some(quota);
             state.logger.log("info", "额度已刷新");
         }
         Err(error) => {
-            record_session_error(state, &error, Some(&user_name)).await;
+            record_session_error(state, &error, Some(&user_name), Some(quota_revision)).await;
             state.logger.log("warn", format!("刷新额度失败: {error}"));
         }
     }
@@ -155,20 +157,32 @@ pub(crate) fn status_is_current_account(status: &AccountStatus, user_name: &str)
             .is_some_and(|active| active.eq_ignore_ascii_case(user_name))
 }
 
-pub(crate) fn account_is_current(state: &DesktopState, user_name: &str) -> bool {
+pub(crate) fn account_is_current(
+    state: &DesktopState,
+    user_name: &str,
+    revision: Option<u64>,
+) -> bool {
     status_is_current_account(&state.account.status(), user_name)
+        && revision.is_none_or(|revision| state.account.revision() == revision)
 }
 
 pub(crate) async fn record_session_error(
     state: &DesktopState,
     error: &AccountError,
     user_name: Option<&str>,
+    revision: Option<u64>,
 ) {
     if let AccountError::SessionExpired(_) = error {
         if let Some(user_name) = user_name {
-            state
-                .account
-                .mark_expired_for(user_name, error.user_message());
+            if let Some(revision) = revision {
+                state
+                    .account
+                    .mark_expired_if_current(user_name, revision, error.user_message());
+            } else {
+                state
+                    .account
+                    .mark_expired_for(user_name, error.user_message());
+            }
         }
         *state.quota.write().await = None;
     }

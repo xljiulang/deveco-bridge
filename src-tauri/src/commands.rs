@@ -347,6 +347,7 @@ pub async fn refresh_quota(
         }
     };
     let user_name = issued.user_name.clone();
+    let revision = issued.revision;
     let client = state.client.clone();
     let quota = match retry_after_invalid_token(
         issued.token,
@@ -364,12 +365,12 @@ pub async fn refresh_quota(
     {
         Ok(quota) => quota,
         Err(error) => {
-            record_session_error(&state, &error, Some(&user_name)).await;
+            record_session_error(&state, &error, Some(&user_name), Some(revision)).await;
             let _ = app.emit("deveco-bridge://snapshot", ());
             return Err(CommandError::new("quota_failed", error.user_message()));
         }
     };
-    if !account_is_current(&state, &user_name) {
+    if !account_is_current(&state, &user_name, Some(revision)) {
         let _ = app.emit("deveco-bridge://snapshot", ());
         return Ok(state.snapshot().await);
     }

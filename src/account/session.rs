@@ -1,6 +1,6 @@
 use super::manager::{
-    active_account, status_from_account, AccountManager, IssuedAccessToken,
-    CLEANUP_PERSISTENCE_WARNING,
+    active_account, active_account_with_revision, status_from_account, AccountManager,
+    IssuedAccessToken, CLEANUP_PERSISTENCE_WARNING,
 };
 use super::model::{AccountState, AccountStatus, RefreshResult};
 use super::{AccountError, ACCESS_TOKEN_REFRESH_LEEWAY_MS};
@@ -65,7 +65,7 @@ impl AccountManager {
         F: FnOnce(String) -> Fut,
         Fut: Future<Output = Result<RefreshResult, AccountError>>,
     {
-        let account = active_account(self)?;
+        let (account, revision) = active_account_with_revision(self)?;
         if expected_user_name
             .is_some_and(|expected| !account.user_name.eq_ignore_ascii_case(expected))
         {
@@ -77,34 +77,40 @@ impl AccountManager {
             return Ok(IssuedAccessToken {
                 user_name,
                 token: account.access_token,
+                revision,
             });
         }
 
         let _guard = self.refresh_lock.lock().await;
-        let account = active_account(self)?;
-        if !account.user_name.eq_ignore_ascii_case(&user_name) {
+        let (account, current_revision) = active_account_with_revision(self)?;
+        if !account.user_name.eq_ignore_ascii_case(&user_name) || current_revision != revision {
             return Err(AccountError::NoActiveAccount);
         }
         if account.expires_at > refresh_at {
             return Ok(IssuedAccessToken {
                 user_name,
                 token: account.access_token,
+                revision,
             });
         }
         if account.jwt_token.trim().is_empty() {
             let error = AccountError::SessionExpired("缺少华为登录令牌".to_string());
-            self.mark_expired_for(&user_name, error.user_message());
+            self.mark_expired_if_current(&user_name, revision, error.user_message());
             return Err(error);
         }
         let refreshed = match refresh(account.jwt_token.clone()).await {
             Ok(refreshed) => refreshed,
             Err(error) => {
-                self.remember_refresh_error(&user_name, &error);
+                self.remember_refresh_error(&user_name, revision, &error);
                 return Err(error);
             }
         };
-        let token = self.apply_refreshed_for(&user_name, refreshed)?;
-        Ok(IssuedAccessToken { user_name, token })
+        let token = self.apply_refreshed_for(&user_name, revision, refreshed)?;
+        Ok(IssuedAccessToken {
+            user_name,
+            token,
+            revision,
+        })
     }
 
     pub async fn force_refresh<F, Fut>(
@@ -133,30 +139,35 @@ impl AccountManager {
         Fut: Future<Output = Result<RefreshResult, AccountError>>,
     {
         let _guard = self.refresh_lock.lock().await;
-        let account = active_account(self)?;
+        let (account, revision) = active_account_with_revision(self)?;
         if !account.user_name.eq_ignore_ascii_case(user_name) {
             return Err(AccountError::NoActiveAccount);
         }
         let user_name = account.user_name;
         if account.jwt_token.trim().is_empty() {
             let error = AccountError::SessionExpired("缺少华为登录令牌".to_string());
-            self.mark_expired_for(&user_name, error.user_message());
+            self.mark_expired_if_current(&user_name, revision, error.user_message());
             return Err(error);
         }
         let refreshed = match refresh(account.jwt_token.clone()).await {
             Ok(refreshed) => refreshed,
             Err(error) => {
-                self.remember_refresh_error(&user_name, &error);
+                self.remember_refresh_error(&user_name, revision, &error);
                 return Err(error);
             }
         };
-        let token = self.apply_refreshed_for(&user_name, refreshed)?;
-        Ok(IssuedAccessToken { user_name, token })
+        let token = self.apply_refreshed_for(&user_name, revision, refreshed)?;
+        Ok(IssuedAccessToken {
+            user_name,
+            token,
+            revision,
+        })
     }
 
     pub(super) fn apply_refreshed_for(
         &self,
         expected_user_name: &str,
+        expected_revision: u64,
         refreshed: RefreshResult,
     ) -> Result<String, AccountError> {
         let mut runtime = self
@@ -169,6 +180,9 @@ impl AccountManager {
             .clone()
             .ok_or(AccountError::NoActiveAccount)?;
         if !active_name.eq_ignore_ascii_case(expected_user_name) {
+            return Err(AccountError::NoActiveAccount);
+        }
+        if runtime.revision != expected_revision {
             return Err(AccountError::NoActiveAccount);
         }
         let stored = runtime
@@ -187,6 +201,16 @@ impl AccountManager {
     }
 
     pub fn mark_expired_for(&self, user_name: &str, message: impl Into<String>) {
+        let revision = self.revision();
+        self.mark_expired_if_current(user_name, revision, message);
+    }
+
+    pub fn mark_expired_if_current(
+        &self,
+        user_name: &str,
+        revision: u64,
+        message: impl Into<String>,
+    ) {
         {
             let mut runtime = self
                 .state
@@ -198,11 +222,15 @@ impl AccountManager {
             if !active_user_name.eq_ignore_ascii_case(user_name) {
                 return;
             }
+            if runtime.revision != revision {
+                return;
+            }
             runtime
                 .book
                 .accounts
                 .retain(|account| !account.user_name.eq_ignore_ascii_case(&active_user_name));
             runtime.book.active_user_name = None;
+            runtime.revision = runtime.revision.wrapping_add(1);
             let error = match self.store.save_book(&runtime.book) {
                 Ok(()) => message.into(),
                 Err(_) => format!("{}；{CLEANUP_PERSISTENCE_WARNING}", message.into()),
@@ -225,9 +253,9 @@ impl AccountManager {
         }
     }
 
-    fn remember_refresh_error(&self, user_name: &str, error: &AccountError) {
+    fn remember_refresh_error(&self, user_name: &str, revision: u64, error: &AccountError) {
         if matches!(error, AccountError::SessionExpired(_)) {
-            self.mark_expired_for(user_name, error.user_message());
+            self.mark_expired_if_current(user_name, revision, error.user_message());
         }
     }
 }

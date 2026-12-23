@@ -135,8 +135,11 @@ impl GatewayState {
                 continue;
             }
             if matches!(error, DevEcoApiError::InvalidToken) {
-                self.account
-                    .mark_expired_for(&issued.user_name, "华为登录已失效，请重新登录");
+                self.account.mark_expired_if_current(
+                    &issued.user_name,
+                    issued.revision,
+                    "华为登录已失效，请重新登录",
+                );
                 self.logger
                     .log("warn", "华为登录已失效：刷新后的访问令牌仍被上游拒绝");
             }

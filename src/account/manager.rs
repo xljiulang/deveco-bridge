@@ -10,12 +10,14 @@ pub(super) const CLEANUP_PERSISTENCE_WARNING: &str = "失效账号记录未能�
 pub(super) struct RuntimeState {
     pub(super) book: AccountBook,
     pub(super) status: AccountStatus,
+    pub(super) revision: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IssuedAccessToken {
     pub user_name: String,
     pub token: String,
+    pub revision: u64,
 }
 
 pub struct AccountManager {
@@ -77,7 +79,11 @@ impl AccountManager {
         }
         Self {
             store,
-            state: Mutex::new(RuntimeState { book, status }),
+            state: Mutex::new(RuntimeState {
+                book,
+                status,
+                revision: 0,
+            }),
             refresh_lock: tokio::sync::Mutex::new(()),
             session_expired_listener: Mutex::new(None),
         }
@@ -107,6 +113,7 @@ impl AccountManager {
         runtime.book.active_user_name = Some(login.user_name.clone());
         self.store.save_book(&runtime.book)?;
         runtime.status = status_from_account(&stored, None);
+        runtime.revision = runtime.revision.wrapping_add(1);
         Ok(runtime.status.clone())
     }
 
@@ -125,6 +132,7 @@ impl AccountManager {
         runtime.book.active_user_name = Some(account.user_name.clone());
         self.store.save_book(&runtime.book)?;
         runtime.status = status_from_account(&account, None);
+        runtime.revision = runtime.revision.wrapping_add(1);
         Ok(runtime.status.clone())
     }
 
@@ -136,6 +144,7 @@ impl AccountManager {
         runtime.book.active_user_name = None;
         self.store.save_book(&runtime.book)?;
         runtime.status = AccountStatus::default();
+        runtime.revision = runtime.revision.wrapping_add(1);
         Ok(runtime.status.clone())
     }
 
@@ -161,6 +170,7 @@ impl AccountManager {
             runtime.book.active_user_name = None;
             runtime.status = AccountStatus::default();
         }
+        runtime.revision = runtime.revision.wrapping_add(1);
         self.store.save_book(&runtime.book)
     }
 
@@ -248,6 +258,13 @@ impl AccountManager {
             .find(|account| account.user_name.eq_ignore_ascii_case(user_name))
             .map(|account| account.access_token.clone())
     }
+
+    pub fn revision(&self) -> u64 {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .revision
+    }
 }
 
 impl Default for AccountManager {
@@ -265,6 +282,21 @@ pub(super) fn active_account(manager: &AccountManager) -> Result<StoredAccount, 
         .active_account()
         .cloned()
         .ok_or(AccountError::NoActiveAccount)
+}
+
+pub(super) fn active_account_with_revision(
+    manager: &AccountManager,
+) -> Result<(StoredAccount, u64), AccountError> {
+    let runtime = manager
+        .state
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let account = runtime
+        .book
+        .active_account()
+        .cloned()
+        .ok_or(AccountError::NoActiveAccount)?;
+    Ok((account, runtime.revision))
 }
 
 pub(super) fn status_from_account(account: &StoredAccount, error: Option<String>) -> AccountStatus {
@@ -302,6 +334,7 @@ mod tests {
         manager
             .apply_refreshed_for(
                 "alice",
+                manager.revision(),
                 RefreshResult {
                     access_token: "new-access".to_string(),
                     refresh_token: String::new(),
