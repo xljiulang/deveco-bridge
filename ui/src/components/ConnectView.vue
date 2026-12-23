@@ -89,9 +89,7 @@ const quotaStatus = computed(() => quota.quotaState.status);
               <span class="card-label">华为账号</span>
               <h2>{{ session.snapshot?.account.displayName }}</h2>
             </div>
-            <span class="badge" :class="session.gatewayListening ? 'live' : 'muted'">
-              {{ session.gatewayListening ? "代理在线" : "代理停止" }}
-            </span>
+            <span class="badge live">已登录</span>
           </div>
 
           <div v-if="quotaBucket" class="quota">

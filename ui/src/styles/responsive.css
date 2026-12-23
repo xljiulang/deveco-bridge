@@ -4,3 +4,8 @@
   .card-grid, .settings-card { grid-template-columns: 1fr; }
   .settings-field.narrow, .switch-row { justify-self: start; }
 }
+
+@media (max-width: 979px) {
+  .logs-page-head { align-items: flex-start; flex-wrap: wrap; }
+  .log-toolbar { flex-wrap: wrap; }
+}

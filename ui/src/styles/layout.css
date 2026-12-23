@@ -31,7 +31,7 @@
 .account-trigger-copy strong, .saved-account-main strong {
   overflow: hidden; max-width: 116px; text-overflow: ellipsis; white-space: nowrap;
 }
-.account-trigger-copy small, .saved-account-main small { color: var(--muted); font-size: 11px; font-weight: 500; }
+.account-trigger-copy small, .saved-account-main small { color: var(--muted); font-size: 12px; font-weight: 500; }
 .avatar {
   display: grid; width: 34px; height: 34px; flex: none; place-items: center; border-radius: 50%;
   background: #1c3147; color: #cce9ff; font-weight: 750;
@@ -99,7 +99,11 @@ p { color: var(--muted-strong); line-height: 1.55; }
 }
 .signed-out-icon.busy svg { animation: spin 1s linear infinite; }
 .signed-out h2 { margin: 8px 0; font-size: 22px; }
-.signed-out-copy { max-width: 540px; margin: 0 0 20px; }
+.signed-out-copy {
+  max-width: min(660px, 100%);
+  margin: 0 0 20px;
+  text-wrap: balance;
+}
 .spin { animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 

@@ -114,6 +114,24 @@ describe("ConnectView", () => {
     );
   });
 
+  it("labels the account independently from the stopped gateway", () => {
+    const ready = stores(true);
+    ready.session.snapshot = {
+      ...ready.session.snapshot!,
+      gateway: {
+        listening: false,
+        port: 11234,
+        baseUrl: "http://127.0.0.1:11234/v1",
+        error: null,
+      },
+    };
+    const wrapper = mountWithStores(ConnectView, ready);
+
+    expect(wrapper.get(".account-card .badge").text()).toBe("已登录");
+    expect(wrapper.text()).toContain("未监听");
+    expect(wrapper.text()).not.toContain("代理在线");
+  });
+
   it("embeds the endpoint copy action in the endpoint box", async () => {
     const ready = stores(true);
     const copyValue = vi

@@ -32,6 +32,28 @@ vi.mock("../api", () => ({
 }));
 
 describe("LogsView", () => {
+  it("keeps log controls in the toolbar and path actions in their own row", () => {
+    const stores = createTestStores();
+    stores.session.snapshot = createTestSnapshot({
+      logsPath: "C:\\Users\\demo\\logs",
+      httpLogsPath: "C:\\Users\\demo\\logs\\http-trace",
+    });
+    const wrapper = mountWithStores(LogsView, stores);
+
+    const toolbar = wrapper.get(".log-toolbar");
+    expect(toolbar.text()).toContain("运行日志");
+    expect(toolbar.text()).toContain("HTTP 记录");
+    expect(toolbar.text()).toContain("刷新");
+    expect(toolbar.text()).not.toContain("打开目录");
+
+    const pathRow = wrapper.get(".log-path-row");
+    expect(pathRow.get(".code-path").text()).toBe("C:\\Users\\demo\\logs");
+    expect(pathRow.get(".code-path").attributes("title")).toBe(
+      "C:\\Users\\demo\\logs",
+    );
+    expect(pathRow.get(".log-folder-action").text()).toContain("打开目录");
+  });
+
   it("renders filtered logs and exposes a level selector", async () => {
     const stores = createTestStores();
     stores.session.snapshot = createTestSnapshot({

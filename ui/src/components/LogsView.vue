@@ -19,23 +19,21 @@ const runtimeStatus = computed(
 const httpStatus = computed(
   () => logs.httpTracesState.status,
 );
+const activeLogsPath = computed(() =>
+  logs.logMode === "runtime"
+    ? (logs.snapshot?.logsPath ?? "")
+    : (logs.snapshot?.httpLogsPath ?? ""),
+);
 </script>
 
 <template>
   <section class="page">
-    <header class="page-head">
+    <header class="page-head logs-page-head">
       <div class="page-title">
         <p class="eyebrow">LOGS</p>
         <h1>日志</h1>
-        <p class="muted code-path">
-          {{
-            logs.logMode === "runtime"
-              ? logs.snapshot?.logsPath
-              : logs.snapshot?.httpLogsPath
-          }}
-        </p>
       </div>
-      <div class="head-actions log-actions">
+      <div class="head-actions log-toolbar">
         <div class="mode-switch" role="group" aria-label="日志类型">
           <button
             type="button"
@@ -74,12 +72,21 @@ const httpStatus = computed(
           <RefreshCw :size="15" aria-hidden="true" />
           刷新
         </button>
-        <button type="button" class="ghost" @click="logs.showLogsFolder">
-          <FolderOpen :size="15" aria-hidden="true" />
-          打开目录
-        </button>
       </div>
     </header>
+    <div class="log-path-row">
+      <p class="muted code-path" :title="activeLogsPath || undefined">
+        {{ activeLogsPath }}
+      </p>
+      <button
+        type="button"
+        class="ghost log-folder-action"
+        @click="logs.showLogsFolder"
+      >
+        <FolderOpen :size="15" aria-hidden="true" />
+        打开目录
+      </button>
+    </div>
 
     <div v-if="logs.logMode === 'runtime'" class="log-list">
       <div

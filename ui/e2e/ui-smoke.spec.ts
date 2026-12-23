@@ -196,6 +196,25 @@ async function contentOverflow(page: Page) {
   });
 }
 
+async function minimumLineFillRatio(page: Page, selector: string) {
+  return page.locator(selector).evaluate((element) => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const lines = new Map<number, { left: number; right: number }>();
+    for (const rect of range.getClientRects()) {
+      if (rect.width === 0) continue;
+      const top = Math.round(rect.top);
+      const current = lines.get(top);
+      lines.set(top, {
+        left: Math.min(current?.left ?? rect.left, rect.left),
+        right: Math.max(current?.right ?? rect.right, rect.right),
+      });
+    }
+    const widths = [...lines.values()].map((line) => line.right - line.left);
+    return widths.length === 0 ? 1 : Math.min(...widths) / Math.max(...widths);
+  });
+}
+
 test("pages do not gain unnecessary scrollbars when a banner is visible", async ({
   page,
 }) => {
@@ -215,6 +234,121 @@ test("pages do not gain unnecessary scrollbars when a banner is visible", async 
   for (const tab of ["连接", "日志", "关于"]) {
     await openTab(page, tab);
     expect(await contentOverflow(page)).toBeLessThanOrEqual(1);
+  }
+});
+
+test("settings select has a visible field shape and readable helper text", async ({
+  page,
+}) => {
+  await installMock(page);
+  await page.setViewportSize({ width: 1040, height: 688 });
+  await page.goto("/");
+  await openTab(page, "设置");
+
+  const selectStyle = await page
+    .locator(".settings-field .select-trigger")
+    .evaluate((element) => {
+      const style = getComputedStyle(element);
+      return {
+        borderWidth: style.borderTopWidth,
+        borderStyle: style.borderTopStyle,
+        backgroundColor: style.backgroundColor,
+        minHeight: style.minHeight,
+      };
+    });
+  expect(selectStyle).toEqual({
+    borderWidth: "1px",
+    borderStyle: "solid",
+    backgroundColor: "rgb(10, 17, 24)",
+    minHeight: "40px",
+  });
+
+  const fontSizes = await page.evaluate(() => {
+    const size = (selector: string) =>
+      Number.parseFloat(
+        getComputedStyle(document.querySelector(selector)!).fontSize,
+      );
+    return {
+      settingsHelp: size(".settings-field small"),
+      accountStatus: size(".account-trigger-copy small"),
+    };
+  });
+  expect(fontSizes.settingsHelp).toBeGreaterThanOrEqual(12);
+  expect(fontSizes.accountStatus).toBeGreaterThanOrEqual(12);
+
+  await openTab(page, "日志");
+  const logFontSizes = await page.evaluate(() => {
+    const size = (selector: string) =>
+      Number.parseFloat(
+        getComputedStyle(document.querySelector(selector)!).fontSize,
+      );
+    return {
+      path: size(".code-path"),
+      header: size(".log-header"),
+    };
+  });
+  expect(logFontSizes.path).toBeGreaterThanOrEqual(12);
+  expect(logFontSizes.header).toBeGreaterThanOrEqual(12);
+});
+
+test("log toolbar and path row keep stable geometry", async ({ page }) => {
+  await installMock(page);
+  await page.goto("/");
+  await openTab(page, "日志");
+
+  for (const viewport of [
+    { width: 1040, height: 688 },
+    { width: 980, height: 600 },
+  ]) {
+    await page.setViewportSize(viewport);
+    await page.waitForTimeout(50);
+    const geometry = await page.evaluate(() => {
+      const rect = (selector: string) => {
+        const box = document.querySelector(selector)?.getBoundingClientRect();
+        return box
+          ? {
+              left: box.left,
+              right: box.right,
+              top: box.top,
+              bottom: box.bottom,
+              centerY: box.top + box.height / 2,
+            }
+          : null;
+      };
+      const controls = [
+        ...document.querySelectorAll<HTMLElement>(".log-toolbar > *"),
+      ].map((element) => {
+        const box = element.getBoundingClientRect();
+        return {
+          text: element.textContent?.trim() ?? "",
+          top: box.top,
+          bottom: box.bottom,
+          centerY: box.top + box.height / 2,
+        };
+      });
+      return {
+        toolbar: rect(".log-toolbar"),
+        pathRow: rect(".log-path-row"),
+        path: rect(".log-path-row .code-path"),
+        folder: rect(".log-folder-action"),
+        controls,
+      };
+    });
+
+    expect(geometry.toolbar).not.toBeNull();
+    expect(geometry.pathRow).not.toBeNull();
+    expect(geometry.path).not.toBeNull();
+    expect(geometry.folder).not.toBeNull();
+    expect(geometry.controls).toHaveLength(3);
+    const controlCenters = geometry.controls.map((control) => control.centerY);
+    expect(Math.max(...controlCenters) - Math.min(...controlCenters)).toBeLessThan(
+      8,
+    );
+    expect(
+      Math.abs(geometry.path!.centerY - geometry.folder!.centerY),
+    ).toBeLessThan(8);
+    expect(geometry.path!.right).toBeLessThanOrEqual(geometry.folder!.left);
+    expect(geometry.toolbar!.bottom).toBeLessThan(geometry.pathRow!.top + 1);
   }
 });
 
@@ -256,10 +390,40 @@ test("account removal dialog traps focus and closes with Escape", async ({
   const dialog = page.locator(".confirm-dialog");
   await expect(dialog).toBeVisible();
   await expect(page.locator(".confirm-dialog [data-autofocus]")).toBeFocused();
+  const dialogWidth = await dialog.evaluate(
+    (element) => element.getBoundingClientRect().width,
+  );
+  expect(dialogWidth).toBe(480);
+  expect(
+    await page
+      .locator(".confirm-dialog p")
+      .evaluate((element) => getComputedStyle(element).textWrap),
+  ).toBe("balance");
+  expect(
+    await minimumLineFillRatio(page, ".confirm-dialog p"),
+  ).toBeGreaterThanOrEqual(0.35);
 
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
   await expect(page.locator(".account-trigger")).toBeFocused();
+});
+
+test("expired login guidance uses balanced line wrapping", async ({ page }) => {
+  await installMock(page, {
+    signedOut: true,
+    error: "华为登录已失效，请重新登录",
+  });
+  await page.setViewportSize({ width: 1040, height: 688 });
+  await page.goto("/");
+
+  expect(
+    await page
+      .locator(".signed-out-copy")
+      .evaluate((element) => getComputedStyle(element).textWrap),
+  ).toBe("balance");
+  expect(
+    await minimumLineFillRatio(page, ".signed-out-copy"),
+  ).toBeGreaterThanOrEqual(0.35);
 });
 
 test("account switch keeps the menu open with a visible loading state", async ({
