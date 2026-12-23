@@ -1,5 +1,5 @@
 use super::GatewayError;
-use crate::account::{refresh_access_token, AccountManager, IssuedAccessToken};
+use crate::account::{refresh_access_token, AccountService, IssuedAccessToken};
 use crate::deveco_api::{DevEcoClient, ModelCatalog};
 use crate::http_trace::HttpTraceStore;
 use crate::logging::Logger;
@@ -10,7 +10,7 @@ use tokio::sync::RwLock;
 
 #[derive(Clone)]
 pub struct GatewayState {
-    pub(super) account: Arc<AccountManager>,
+    pub(super) account: Arc<AccountService>,
     pub(super) client: DevEcoClient,
     pub(super) catalog: Arc<RwLock<ModelCatalog>>,
     pub(super) logger: Arc<Logger>,

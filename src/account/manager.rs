@@ -21,7 +21,7 @@ pub struct IssuedAccessToken {
     pub revision: u64,
 }
 
-pub struct AccountManager {
+pub struct AccountService {
     pub(super) store: AccountStore,
     pub(super) state: Mutex<RuntimeState>,
     pub(super) refresh_lock: tokio::sync::Mutex<()>,
@@ -29,7 +29,7 @@ pub struct AccountManager {
     pub(super) login_state: LoginState,
 }
 
-impl AccountManager {
+impl AccountService {
     pub fn new() -> Self {
         Self::with_store(AccountStore::new(crate::paths::account_path()))
     }
@@ -274,13 +274,13 @@ impl AccountManager {
     }
 }
 
-impl Default for AccountManager {
+impl Default for AccountService {
     fn default() -> Self {
         Self::new()
     }
 }
 
-pub(super) fn active_account(manager: &AccountManager) -> Result<StoredAccount, AccountError> {
+pub(super) fn active_account(manager: &AccountService) -> Result<StoredAccount, AccountError> {
     manager
         .state
         .lock()
@@ -292,7 +292,7 @@ pub(super) fn active_account(manager: &AccountManager) -> Result<StoredAccount, 
 }
 
 pub(super) fn active_account_with_revision(
-    manager: &AccountManager,
+    manager: &AccountService,
 ) -> Result<(StoredAccount, u64), AccountError> {
     let runtime = manager
         .state
@@ -325,7 +325,7 @@ mod tests {
     fn empty_refreshed_token_keeps_stored_refresh_token() {
         let temp = tempfile::tempdir().unwrap();
         let store = AccountStore::new(temp.path().join("accounts.bin"));
-        let manager = AccountManager::with_store(store);
+        let manager = AccountService::with_store(store);
         manager
             .complete_login(LoginResult {
                 user_id: "id-alice".to_string(),
@@ -389,7 +389,7 @@ mod tests {
         };
         AccountStore::new(&path).save_book(&book).unwrap();
 
-        let manager = AccountManager::with_store(AccountStore::new(&path));
+        let manager = AccountService::with_store(AccountStore::new(&path));
 
         assert_eq!(manager.accounts().len(), 1);
         assert_eq!(manager.accounts()[0].user_name, "bob");
@@ -420,7 +420,7 @@ mod tests {
         };
         std::fs::create_dir_all(&directory).unwrap();
         AccountStore::new(&path).save_book(&book).unwrap();
-        let manager = AccountManager::with_store(AccountStore::new(&path));
+        let manager = AccountService::with_store(AccountStore::new(&path));
 
         std::fs::remove_file(&path).unwrap();
         std::fs::remove_dir(&directory).unwrap();

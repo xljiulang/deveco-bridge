@@ -1,6 +1,6 @@
 use super::router::router;
 use super::state::GatewayState;
-use crate::account::AccountManager;
+use crate::account::AccountService;
 use crate::deveco_api::{DevEcoClient, ModelCatalog};
 use crate::http_trace::HttpTraceStore;
 use crate::logging::Logger;
@@ -37,7 +37,7 @@ pub struct GatewayHandle {
 
 impl GatewayHandle {
     pub async fn start(
-        account: Arc<AccountManager>,
+        account: Arc<AccountService>,
         client: DevEcoClient,
         catalog: ModelCatalog,
         config: GatewayConfig,
@@ -56,7 +56,7 @@ impl GatewayHandle {
     }
 
     pub async fn start_with_trace(
-        account: Arc<AccountManager>,
+        account: Arc<AccountService>,
         client: DevEcoClient,
         catalog: ModelCatalog,
         config: GatewayConfig,

@@ -1,5 +1,5 @@
 use super::manager::{
-    active_account, active_account_with_revision, status_from_account, AccountManager,
+    active_account, active_account_with_revision, status_from_account, AccountService,
     IssuedAccessToken, CLEANUP_PERSISTENCE_WARNING,
 };
 use super::model::{AccountState, AccountStatus, RefreshResult};
@@ -7,7 +7,7 @@ use super::{AccountError, ACCESS_TOKEN_REFRESH_LEEWAY_MS};
 use std::future::Future;
 use std::sync::Arc;
 
-impl AccountManager {
+impl AccountService {
     pub fn set_session_expired_listener(&self, listener: impl Fn() + Send + Sync + 'static) {
         *self
             .session_expired_listener

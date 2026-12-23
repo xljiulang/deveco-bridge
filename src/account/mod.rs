@@ -5,8 +5,8 @@ mod session;
 mod store;
 
 pub use login_state::{LoginState, LoginTicket};
-pub use manager::{AccountManager, IssuedAccessToken};
-pub type AccountService = AccountManager;
+pub use manager::{AccountService, IssuedAccessToken};
+pub type AccountManager = AccountService;
 pub use model::{AccountState, AccountStatus, LoginResult, RefreshResult, SavedAccount};
 pub use store::AccountStore;
 

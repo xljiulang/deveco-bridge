@@ -1,4 +1,4 @@
-use deveco_bridge::account::{AccountManager, AccountState, AccountStatus, SavedAccount};
+use deveco_bridge::account::{AccountService, AccountState, AccountStatus, SavedAccount};
 use deveco_bridge::deveco_api::{DevEcoClient, ModelCatalog, ModelSummary, QuotaSnapshot};
 use deveco_bridge::gateway::{GatewayConfig, GatewayHandle};
 use deveco_bridge::lifecycle::AppLifecycleMutex;
@@ -49,7 +49,7 @@ impl SessionTransitionGate {
 }
 
 pub struct DesktopState {
-    pub account: Arc<AccountManager>,
+    pub account: Arc<AccountService>,
     pub client: DevEcoClient,
     pub settings: SettingsStore,
     pub logger: Arc<Logger>,
@@ -134,7 +134,7 @@ impl DesktopState {
 pub fn initialize_state(lifecycle_mutex: AppLifecycleMutex) -> Result<Arc<DesktopState>, String> {
     std::fs::create_dir_all(deveco_bridge::paths::logs_dir()).map_err(|error| error.to_string())?;
     let logger = Arc::new(Logger::with_file(300, deveco_bridge::paths::logs_dir()));
-    let account = Arc::new(AccountManager::new());
+    let account = Arc::new(AccountService::new());
     let catalog = ModelCatalog::load_cache(&deveco_bridge::paths::model_cache_path())
         .unwrap_or_else(ModelCatalog::fallback);
     let state = Arc::new(DesktopState {
