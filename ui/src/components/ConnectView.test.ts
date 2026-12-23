@@ -100,6 +100,7 @@ function app(signedIn: boolean) {
     copiedKey: null,
     pipelineSteps: [],
     login: () => undefined,
+    cancelLogin: () => undefined,
     toggleGateway: () => undefined,
     updateQuota: () => undefined,
     updateModels: () => undefined,
@@ -127,6 +128,9 @@ describe("ConnectView", () => {
     expect(wrapper.text()).not.toContain("连接流程");
     const glm = wrapper.findAll(".model-item")[1];
     expect(glm.text().match(/GLM-5\.3/g)?.length).toBe(1);
+    expect(wrapper.get(".progress-track span").attributes("style")).toContain(
+      "min-width: 2px",
+    );
   });
 
   it("embeds the endpoint copy action in the endpoint box", async () => {
@@ -171,5 +175,23 @@ describe("ConnectView", () => {
 
     expect(wrapper.text()).toContain("正在读取额度");
     expect(wrapper.get(".quota-refresh").attributes("disabled")).toBeDefined();
+  });
+
+  it("offers cancel while waiting for browser authorization", async () => {
+    const signedOut = app(false);
+    signedOut.snapshot.loginInProgress = true;
+    const cancelLogin = vi.fn();
+    signedOut.cancelLogin = cancelLogin;
+    const wrapper = mount(ConnectView, {
+      props: { app: signedOut as never },
+    });
+
+    expect(wrapper.text()).toContain("正在等待浏览器授权");
+    const cancel = wrapper
+      .findAll("button")
+      .find((button) => button.text().includes("取消登录"));
+    expect(cancel).toBeTruthy();
+    await cancel!.trigger("click");
+    expect(cancelLogin).toHaveBeenCalledOnce();
   });
 });

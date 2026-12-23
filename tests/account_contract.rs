@@ -72,6 +72,34 @@ fn dismiss_error_clears_account_error_without_changing_state() {
 }
 
 #[test]
+fn login_errors_are_visible_without_dropping_a_connected_session() {
+    let temp = tempfile::tempdir().unwrap();
+    let manager = AccountManager::with_store(AccountStore::new(temp.path().join("connected.bin")));
+    manager
+        .complete_login(login_result("alice", "a-token", i64::MAX))
+        .unwrap();
+
+    manager.set_error("登录等待超时，请重新登录");
+    let status = manager.status();
+    assert_eq!(status.state, AccountState::Connected);
+    assert_eq!(status.error.as_deref(), Some("登录等待超时，请重新登录"));
+    assert_eq!(manager.accounts().len(), 1);
+
+    manager.reset_login_state();
+    assert_eq!(manager.status().state, AccountState::Connected);
+    assert_eq!(manager.status().error, None);
+    assert_eq!(manager.accounts().len(), 1);
+
+    let signed_out =
+        AccountManager::with_store(AccountStore::new(temp.path().join("signed-out.bin")));
+    signed_out.set_error("华为账号登录失败，请重新登录");
+    assert_eq!(signed_out.status().state, AccountState::Failed);
+    signed_out.reset_login_state();
+    assert_eq!(signed_out.status().state, AccountState::SignedOut);
+    assert_eq!(signed_out.status().error, None);
+}
+
+#[test]
 fn logout_clears_active_session_but_preserves_saved_account() {
     let temp = tempfile::tempdir().unwrap();
     let manager = AccountManager::with_store(AccountStore::new(temp.path().join("accounts.bin")));
@@ -300,6 +328,71 @@ fn expiring_one_account_clears_only_that_record_and_notifies_listener() {
     assert_eq!(reloaded_accounts.len(), 1);
     assert_eq!(reloaded_accounts[0].user_name, "bob");
     assert_eq!(reloaded.status().state, AccountState::SignedOut);
+}
+
+#[test]
+fn expiring_a_stale_account_does_not_remove_the_new_active_account() {
+    let temp = tempfile::tempdir().unwrap();
+    let manager = AccountManager::with_store(AccountStore::new(temp.path().join("accounts.bin")));
+    manager
+        .complete_login(login_result("alice", "a-token", i64::MAX))
+        .unwrap();
+    manager
+        .complete_login(login_result("bob", "b-token", i64::MAX))
+        .unwrap();
+    manager.activate_account("bob").unwrap();
+
+    manager.mark_expired_for("alice", "stale failure");
+
+    assert_eq!(manager.status().state, AccountState::Connected);
+    assert_eq!(manager.status().user_name.as_deref(), Some("bob"));
+    assert_eq!(manager.accounts().len(), 2);
+    assert_eq!(manager.access_token_for("bob").as_deref(), Some("b-token"));
+}
+
+#[tokio::test]
+async fn refresh_after_account_switch_does_not_overwrite_new_account() {
+    let temp = tempfile::tempdir().unwrap();
+    let manager = Arc::new(AccountManager::with_store(AccountStore::new(
+        temp.path().join("accounts.bin"),
+    )));
+    manager
+        .complete_login(login_result("alice", "a-token", 0))
+        .unwrap();
+    manager
+        .complete_login(login_result("bob", "b-token", i64::MAX))
+        .unwrap();
+    manager.activate_account("alice").unwrap();
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+    let manager_for_task = Arc::clone(&manager);
+    let task = tokio::spawn(async move {
+        manager_for_task
+            .ensure_access_token_issued(1_000, |_| async move {
+                let _ = started_tx.send(());
+                let _ = release_rx.await;
+                Ok::<_, AccountError>(RefreshResult {
+                    access_token: "alice-refreshed".to_string(),
+                    refresh_token: "alice-refresh".to_string(),
+                    expires_at: i64::MAX,
+                    is_real_name: true,
+                })
+            })
+            .await
+    });
+    started_rx.await.unwrap();
+    manager.activate_account("bob").unwrap();
+    release_tx.send(()).unwrap();
+
+    let result = task.await.unwrap();
+
+    assert!(matches!(result, Err(AccountError::NoActiveAccount)));
+    assert_eq!(
+        manager.access_token_for("alice").as_deref(),
+        Some("a-token")
+    );
+    assert_eq!(manager.access_token_for("bob").as_deref(), Some("b-token"));
+    assert_eq!(manager.status().user_name.as_deref(), Some("bob"));
 }
 
 #[tokio::test]

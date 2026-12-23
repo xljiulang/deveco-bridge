@@ -12,6 +12,7 @@ export const dismissError = () => invoke<AppSnapshot>("dismiss_error");
 export const saveSettings = (settings: Settings) =>
   invoke<AppSnapshot>("save_settings", { settings });
 export const startLogin = () => invoke<AccountStatus>("start_login");
+export const cancelLogin = () => invoke<AccountStatus>("cancel_login");
 export const logout = () => invoke<AccountStatus>("logout");
 export const activateAccount = (userName: string) =>
   invoke<AccountStatus>("activate_account", { userName });

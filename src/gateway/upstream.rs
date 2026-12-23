@@ -89,7 +89,7 @@ impl GatewayState {
         session: Option<&str>,
         protocol: &str,
     ) -> Result<UpstreamResponse, GatewayError> {
-        let mut token = self.ensure_token().await?;
+        let mut issued = self.ensure_token().await?;
         let model = request
             .get("model")
             .and_then(Value::as_str)
@@ -98,7 +98,7 @@ impl GatewayState {
         let request_body = serde_json::to_vec(request).unwrap_or_default();
         for attempt in 0..2 {
             let response = self
-                .send_chat_with_retries(&token, request, session)
+                .send_chat_with_retries(&issued.token, request, session)
                 .await?;
             let status = response.status();
             let retry_after = response.headers().get(header::RETRY_AFTER).cloned();
@@ -131,12 +131,14 @@ impl GatewayState {
             if matches!(error, DevEcoApiError::InvalidToken) && attempt == 0 {
                 self.logger
                     .log("warn", "upstream token rejected; refreshing once");
-                token = self.force_refresh_token().await?;
+                issued = self.force_refresh_token(&issued.user_name).await?;
                 continue;
             }
             if matches!(error, DevEcoApiError::InvalidToken) {
-                self.account.mark_expired("刷新后的访问令牌仍被上游拒绝");
-                self.logger.log("warn", "华为登录已失效，需要重新登录");
+                self.account
+                    .mark_expired_for(&issued.user_name, "华为登录已失效，请重新登录");
+                self.logger
+                    .log("warn", "华为登录已失效：刷新后的访问令牌仍被上游拒绝");
             }
             self.record_failed_trace(protocol, &request_body, status_code, &content_type, &body);
             if matches!(error, DevEcoApiError::Remote { status: 200, .. }) {

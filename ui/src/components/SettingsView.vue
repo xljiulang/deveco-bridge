@@ -17,7 +17,11 @@ const portError = computed(() =>
       <div><p class="eyebrow">SETTINGS</p><h1>设置</h1></div>
       <div class="head-actions">
         <span v-if="app.settingsDirty" class="badge warn">未保存</span>
-        <button :class="app.settingsDirty ? 'primary' : 'secondary'" :disabled="app.busy || !app.settingsDirty" @click="app.save">
+        <button
+          :class="app.settingsDirty ? 'primary' : 'secondary'"
+          :disabled="app.busy || !app.settingsDirty || Boolean(portError)"
+          @click="app.save"
+        >
           <Save v-if="app.settingsDirty" :size="15" /><CheckCircle2 v-else :size="15" />
           {{ app.busy ? "保存中…" : app.settingsDirty ? "保存" : "已保存" }}
         </button>

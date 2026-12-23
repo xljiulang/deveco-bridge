@@ -46,6 +46,7 @@ npm --prefix ui install
 cargo test --workspace
 npm --prefix ui test
 npm --prefix ui run typecheck
+npm --prefix ui run test:e2e
 npm --prefix ui run build
 cargo check --workspace
 ```

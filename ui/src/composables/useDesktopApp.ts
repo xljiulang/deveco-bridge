@@ -2,6 +2,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref } from "vue";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   activateAccount,
+  cancelLogin as cancelLoginApi,
   dismissError as dismissErrorApi,
   getLogs,
   getSnapshot,
@@ -59,6 +60,8 @@ export function useDesktopApp() {
   let logTimer: number | undefined;
   let quotaTimer: number | undefined;
   let lastSnapshotError: string | null = null;
+  let logLoadError: string | null = null;
+  let httpTraceLoadError: string | null = null;
   let settingsHydrated = false;
   let refreshGeneration = 0;
 
@@ -151,6 +154,8 @@ export function useDesktopApp() {
   async function dismissError() {
     refreshGeneration += 1;
     lastSnapshotError = null;
+    logLoadError = null;
+    httpTraceLoadError = null;
     error.value = null;
     try {
       snapshot.value = await dismissErrorApi();
@@ -201,6 +206,10 @@ export function useDesktopApp() {
       () => startLogin(),
       "已打开系统浏览器，请完成华为账号登录",
     );
+  }
+
+  async function cancelLogin() {
+    await run(() => cancelLoginApi(), "已取消登录");
   }
 
   async function switchAccount(userName: string) {
@@ -280,7 +289,6 @@ export function useDesktopApp() {
     const port = Number(settingsDraft.localPort);
     const validation = validatePort(port);
     if (validation) {
-      error.value = validation;
       return;
     }
     await run(async () => {
@@ -309,16 +317,26 @@ export function useDesktopApp() {
   async function loadLogs() {
     try {
       logs.value = await getLogs();
+      if (logLoadError && error.value === logLoadError) {
+        error.value = null;
+      }
+      logLoadError = null;
     } catch (cause) {
-      error.value = formatError(cause);
+      logLoadError = formatError(cause);
+      error.value = logLoadError;
     }
   }
 
   async function loadHttpTraces() {
     try {
       httpTraces.value = await listHttpTraces();
+      if (httpTraceLoadError && error.value === httpTraceLoadError) {
+        error.value = null;
+      }
+      httpTraceLoadError = null;
     } catch (cause) {
-      error.value = formatError(cause);
+      httpTraceLoadError = formatError(cause);
+      error.value = httpTraceLoadError;
     }
   }
 
@@ -439,6 +457,7 @@ export function useDesktopApp() {
     logLevelOptions,
     httpLogOptions,
     login,
+    cancelLogin,
     switchAccount,
     signOut,
     requestRemoveAccount,

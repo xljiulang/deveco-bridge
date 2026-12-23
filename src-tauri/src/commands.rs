@@ -1,7 +1,7 @@
 use crate::state::{AppSnapshot, DesktopState};
 use crate::tray;
 use deveco_bridge::account::{
-    refresh_access_token, retry_after_invalid_token, AccountError, AccountStatus,
+    refresh_access_token, retry_after_invalid_token, AccountError, AccountStatus, IssuedAccessToken,
 };
 use deveco_bridge::deveco_api::{LoginCallback, LoginSession};
 use deveco_bridge::http_trace::{HttpTraceStore, HttpTraceSummary};
@@ -10,7 +10,23 @@ use deveco_bridge::settings::Settings;
 use serde::Serialize;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State};
+
+const LOGIN_TIMEOUT: Duration = Duration::from_secs(120);
+
+enum LoginOutcome {
+    Success,
+    Cancelled,
+    Failed(String),
+}
+
+enum LoginWaitOutcome {
+    Callback(LoginCallback),
+    Cancelled,
+    TimedOut,
+    Failed(String),
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -101,6 +117,7 @@ pub async fn start_login(
             "已有华为账号登录正在进行",
         ));
     }
+    let generation = state.login_generation.fetch_add(1, Ordering::SeqCst) + 1;
     let session = LoginSession::bind(state.client.base_url())
         .await
         .map_err(|error| {
@@ -112,16 +129,58 @@ pub async fn start_login(
         state.login_in_progress.store(false, Ordering::SeqCst);
         CommandError::new("browser_open_failed", error.to_string())
     })?;
+    let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
+    *state.login_cancel.lock().await = Some(cancel_tx);
     let state_for_task = Arc::clone(state.inner());
     tauri::async_runtime::spawn(async move {
-        let result = complete_login(session, &state_for_task).await;
+        let outcome = match wait_for_login_callback(session, cancel_rx, LOGIN_TIMEOUT).await {
+            LoginWaitOutcome::Callback(callback) => {
+                if state_for_task.login_generation.load(Ordering::SeqCst) != generation {
+                    LoginOutcome::Cancelled
+                } else {
+                    match complete_login(&callback.temp_token, &state_for_task, generation).await {
+                        Ok(()) => LoginOutcome::Success,
+                        Err(error) if error.contains("取消") => LoginOutcome::Cancelled,
+                        Err(error) => {
+                            state_for_task
+                                .logger
+                                .log("error", format!("华为登录失败: {error}"));
+                            LoginOutcome::Failed(login_user_message(&error))
+                        }
+                    }
+                }
+            }
+            LoginWaitOutcome::Cancelled => LoginOutcome::Cancelled,
+            LoginWaitOutcome::TimedOut => {
+                state_for_task.logger.log("warn", "华为登录等待超时");
+                LoginOutcome::Failed("登录等待超时，请重新登录".to_string())
+            }
+            LoginWaitOutcome::Failed(error) => {
+                state_for_task
+                    .logger
+                    .log("error", format!("华为登录失败: {error}"));
+                if error.contains("取消") {
+                    LoginOutcome::Cancelled
+                } else {
+                    LoginOutcome::Failed(login_user_message(&error))
+                }
+            }
+        };
+        if state_for_task.login_generation.load(Ordering::SeqCst) != generation {
+            return;
+        }
         state_for_task
             .login_in_progress
             .store(false, Ordering::SeqCst);
-        if let Err(error) = result {
-            state_for_task
-                .logger
-                .log("error", format!("华为登录失败: {error}"));
+        *state_for_task.login_cancel.lock().await = None;
+        match outcome {
+            LoginOutcome::Success => {}
+            LoginOutcome::Cancelled => {
+                state_for_task.account.reset_login_state();
+            }
+            LoginOutcome::Failed(message) => {
+                state_for_task.account.set_error(message);
+            }
         }
         let _ = app.emit("deveco-bridge://snapshot", ());
     });
@@ -131,19 +190,50 @@ pub async fn start_login(
     })
 }
 
-async fn complete_login(session: LoginSession, state: &DesktopState) -> Result<(), String> {
-    let LoginCallback { temp_token, .. } = session
-        .wait_for_callback()
-        .await
-        .map_err(|error| error.to_string())?;
+async fn wait_for_login_callback(
+    session: LoginSession,
+    mut cancel: tokio::sync::oneshot::Receiver<()>,
+    timeout: Duration,
+) -> LoginWaitOutcome {
+    tokio::select! {
+        _ = &mut cancel => LoginWaitOutcome::Cancelled,
+        result = tokio::time::timeout(timeout, session.wait_for_callback()) => match result {
+            Ok(Ok(callback)) => LoginWaitOutcome::Callback(callback),
+            Ok(Err(error)) => LoginWaitOutcome::Failed(error.to_string()),
+            Err(_) => LoginWaitOutcome::TimedOut,
+        },
+    }
+}
+
+fn login_user_message(error: &str) -> String {
+    if error.contains("中国区") {
+        "仅支持中国区华为账号".to_string()
+    } else if error.contains("回调端口") || error.contains("浏览器") {
+        "无法打开系统浏览器，请检查默认浏览器设置".to_string()
+    } else {
+        "华为账号登录失败，请重新登录".to_string()
+    }
+}
+
+async fn complete_login(
+    temp_token: &str,
+    state: &DesktopState,
+    generation: u64,
+) -> Result<(), String> {
     state
         .session_transition
         .run(|| async {
+            if state.login_generation.load(Ordering::SeqCst) != generation {
+                return Err("已取消华为账号登录".to_string());
+            }
             let login = state
                 .client
-                .login_from_temp_token(&temp_token)
+                .login_from_temp_token(temp_token)
                 .await
                 .map_err(|error| error.to_string())?;
+            if state.login_generation.load(Ordering::SeqCst) != generation {
+                return Err("已取消华为账号登录".to_string());
+            }
             state
                 .account
                 .complete_login(login)
@@ -156,25 +246,43 @@ async fn complete_login(session: LoginSession, state: &DesktopState) -> Result<(
         .await
 }
 
+#[tauri::command]
+pub async fn cancel_login(
+    app: AppHandle,
+    state: State<'_, Arc<DesktopState>>,
+) -> Result<AccountStatus, CommandError> {
+    state.login_generation.fetch_add(1, Ordering::SeqCst);
+    state.login_in_progress.store(false, Ordering::SeqCst);
+    if let Some(cancel) = state.login_cancel.lock().await.take() {
+        let _ = cancel.send(());
+    }
+    state.account.reset_login_state();
+    let _ = app.emit("deveco-bridge://snapshot", ());
+    Ok(state.account.status())
+}
+
 pub(crate) async fn refresh_account_data(state: &DesktopState) {
     if state.account.status().state != deveco_bridge::account::AccountState::Connected {
         return;
     }
-    let token = match acquire_access_token(state, false).await {
-        Ok(token) => token,
+    let issued = match acquire_access_token(state, None, false).await {
+        Ok(issued) => issued,
         Err(error) => {
-            record_session_error(state, &error).await;
+            if matches!(error, AccountError::SessionExpired(_)) {
+                *state.quota.write().await = None;
+            }
             state
                 .logger
                 .log("warn", format!("读取访问 Token 失败: {error}"));
             return;
         }
     };
+    let user_name = issued.user_name.clone();
     let local_version = state.catalog.read().await.version;
     let client = state.client.clone();
     let cache_path = deveco_bridge::paths::model_cache_path();
     let models = retry_after_invalid_token(
-        token,
+        issued.token,
         move |access_token| {
             let client = client.clone();
             let cache_path = cache_path.clone();
@@ -184,7 +292,11 @@ pub(crate) async fn refresh_account_data(state: &DesktopState) {
                     .await
             }
         },
-        || acquire_access_token(state, true),
+        || async {
+            acquire_access_token(state, Some(&user_name), true)
+                .await
+                .map(|issued| issued.token)
+        },
     )
     .await;
     match models {
@@ -196,7 +308,7 @@ pub(crate) async fn refresh_account_data(state: &DesktopState) {
             state.logger.log("info", "模型目录已刷新");
         }
         Err(error) => {
-            record_session_error(state, &error).await;
+            record_session_error(state, &error, Some(&user_name)).await;
             state
                 .logger
                 .log("warn", format!("刷新模型目录失败: {error}"));
@@ -205,10 +317,10 @@ pub(crate) async fn refresh_account_data(state: &DesktopState) {
     if state.account.status().state != deveco_bridge::account::AccountState::Connected {
         return;
     }
-    let token = match acquire_access_token(state, false).await {
-        Ok(token) => token,
+    let issued = match acquire_access_token(state, Some(&user_name), false).await {
+        Ok(issued) => issued,
         Err(error) => {
-            record_session_error(state, &error).await;
+            record_session_error(state, &error, Some(&user_name)).await;
             state
                 .logger
                 .log("warn", format!("读取访问 Token 失败: {error}"));
@@ -217,12 +329,16 @@ pub(crate) async fn refresh_account_data(state: &DesktopState) {
     };
     let client = state.client.clone();
     let quota = retry_after_invalid_token(
-        token,
+        issued.token,
         move |access_token| {
             let client = client.clone();
             async move { client.fetch_quota(&access_token).await }
         },
-        || acquire_access_token(state, true),
+        || async {
+            acquire_access_token(state, Some(&user_name), true)
+                .await
+                .map(|issued| issued.token)
+        },
     )
     .await;
     match quota {
@@ -231,13 +347,17 @@ pub(crate) async fn refresh_account_data(state: &DesktopState) {
             state.logger.log("info", "额度已刷新");
         }
         Err(error) => {
-            record_session_error(state, &error).await;
+            record_session_error(state, &error, Some(&user_name)).await;
             state.logger.log("warn", format!("刷新额度失败: {error}"));
         }
     }
 }
 
-async fn acquire_access_token(state: &DesktopState, force: bool) -> Result<String, AccountError> {
+async fn acquire_access_token(
+    state: &DesktopState,
+    user_name: Option<&str>,
+    force: bool,
+) -> Result<IssuedAccessToken, AccountError> {
     let client = state.client.clone();
     let logger = Arc::clone(&state.logger);
     let now = chrono::Utc::now().timestamp_millis();
@@ -246,16 +366,45 @@ async fn acquire_access_token(state: &DesktopState, force: bool) -> Result<Strin
         let logger = Arc::clone(&logger);
         async move { refresh_access_token(client, logger, jwt).await }
     };
-    if force {
-        state.account.force_refresh(now, refresh).await
-    } else {
-        state.account.ensure_access_token(now, refresh).await
+    match (force, user_name) {
+        (true, Some(user_name)) => {
+            state
+                .account
+                .force_refresh_for(user_name, now, refresh)
+                .await
+        }
+        (true, None) => {
+            let user_name = active_user_name(state)?;
+            state
+                .account
+                .force_refresh_for(&user_name, now, refresh)
+                .await
+        }
+        (false, Some(user_name)) => {
+            state
+                .account
+                .ensure_access_token_for(user_name, now, refresh)
+                .await
+        }
+        (false, None) => state.account.ensure_access_token_issued(now, refresh).await,
     }
 }
 
-async fn record_session_error(state: &DesktopState, error: &AccountError) {
+fn active_user_name(state: &DesktopState) -> Result<String, AccountError> {
+    state
+        .account
+        .status()
+        .user_name
+        .ok_or(AccountError::NoActiveAccount)
+}
+
+async fn record_session_error(state: &DesktopState, error: &AccountError, user_name: Option<&str>) {
     if let AccountError::SessionExpired(_) = error {
-        state.account.mark_expired(error.to_string());
+        if let Some(user_name) = user_name {
+            state
+                .account
+                .mark_expired_for(user_name, error.user_message());
+        }
         *state.quota.write().await = None;
     }
 }
@@ -271,7 +420,7 @@ pub async fn logout(
             let status = state
                 .account
                 .logout()
-                .map_err(|error| CommandError::new("logout_failed", error.to_string()))?;
+                .map_err(|error| CommandError::new("logout_failed", error.user_message()))?;
             *state.quota.write().await = None;
             let _ = app.emit("deveco-bridge://snapshot", ());
             Ok(status)
@@ -291,7 +440,9 @@ pub async fn activate_account(
             state
                 .account
                 .activate_account(&user_name)
-                .map_err(|error| CommandError::new("account_switch_failed", error.to_string()))?;
+                .map_err(|error| {
+                    CommandError::new("account_switch_failed", error.user_message())
+                })?;
             *state.quota.write().await = None;
             refresh_account_data(&state).await;
             let _ = app.emit("deveco-bridge://snapshot", ());
@@ -309,10 +460,9 @@ pub async fn remove_account(
     state
         .session_transition
         .run(|| async {
-            state
-                .account
-                .remove_account(&user_name)
-                .map_err(|error| CommandError::new("account_remove_failed", error.to_string()))?;
+            state.account.remove_account(&user_name).map_err(|error| {
+                CommandError::new("account_remove_failed", error.user_message())
+            })?;
             if state.account.status().state != deveco_bridge::account::AccountState::Connected {
                 *state.quota.write().await = None;
             }
@@ -365,30 +515,37 @@ pub async fn refresh_quota(
     app: AppHandle,
     state: State<'_, Arc<DesktopState>>,
 ) -> Result<AppSnapshot, CommandError> {
-    let token = match acquire_access_token(&state, false).await {
-        Ok(token) => token,
+    let issued = match acquire_access_token(&state, None, false).await {
+        Ok(issued) => issued,
         Err(error) => {
-            record_session_error(&state, &error).await;
+            if matches!(error, AccountError::SessionExpired(_)) {
+                *state.quota.write().await = None;
+            }
             let _ = app.emit("deveco-bridge://snapshot", ());
-            return Err(CommandError::new("account_required", error.to_string()));
+            return Err(CommandError::new("account_required", error.user_message()));
         }
     };
+    let user_name = issued.user_name.clone();
     let client = state.client.clone();
     let quota = match retry_after_invalid_token(
-        token,
+        issued.token,
         move |access_token| {
             let client = client.clone();
             async move { client.fetch_quota(&access_token).await }
         },
-        || acquire_access_token(&state, true),
+        || async {
+            acquire_access_token(&state, Some(&user_name), true)
+                .await
+                .map(|issued| issued.token)
+        },
     )
     .await
     {
         Ok(quota) => quota,
         Err(error) => {
-            record_session_error(&state, &error).await;
+            record_session_error(&state, &error, Some(&user_name)).await;
             let _ = app.emit("deveco-bridge://snapshot", ());
-            return Err(CommandError::new("quota_failed", error.to_string()));
+            return Err(CommandError::new("quota_failed", error.user_message()));
         }
     };
     *state.quota.write().await = Some(quota);
@@ -426,17 +583,21 @@ pub fn open_http_trace(id: String) -> Result<(), CommandError> {
     let paths = store
         .record_paths(&id)
         .map_err(|error| CommandError::new("invalid_http_trace", error))?;
-    if !paths.request.exists() && !paths.response.exists() {
+    let files = [paths.request, paths.response]
+        .into_iter()
+        .filter(|path| path.exists())
+        .collect::<Vec<_>>();
+    if files.is_empty() {
         return Err(CommandError::new(
             "http_trace_not_found",
             "HTTP Trace 不存在",
         ));
     }
-    let root = store.root().to_path_buf();
-    std::fs::create_dir_all(&root)
-        .map_err(|error| CommandError::new("http_trace_dir_failed", error.to_string()))?;
-    tauri_plugin_opener::open_path(root, None::<&str>)
-        .map_err(|error| CommandError::new("open_http_trace_failed", error.to_string()))
+    for file in files {
+        tauri_plugin_opener::open_path(file, None::<&str>)
+            .map_err(|error| CommandError::new("open_http_trace_failed", error.to_string()))?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -460,4 +621,34 @@ pub fn exit_with_shutdown(app: AppHandle) {
         }
         tray::exit_now(&app);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn login_wait_times_out_without_callback() {
+        let session = LoginSession::bind("http://localhost").await.unwrap();
+        let (_cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
+
+        let outcome = wait_for_login_callback(session, cancel_rx, Duration::from_millis(20)).await;
+
+        assert!(matches!(outcome, LoginWaitOutcome::TimedOut));
+    }
+
+    #[tokio::test]
+    async fn login_wait_can_be_cancelled() {
+        let session = LoginSession::bind("http://localhost").await.unwrap();
+        let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(wait_for_login_callback(
+            session,
+            cancel_rx,
+            Duration::from_secs(5),
+        ));
+
+        cancel_tx.send(()).unwrap();
+
+        assert!(matches!(task.await.unwrap(), LoginWaitOutcome::Cancelled));
+    }
 }

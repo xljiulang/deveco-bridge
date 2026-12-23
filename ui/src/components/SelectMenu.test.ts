@@ -130,4 +130,24 @@ describe("SelectMenu", () => {
     wrapper.unmount();
     vi.restoreAllMocks();
   });
+
+  it("connects the combobox to the listbox and active option ids", async () => {
+    const wrapper = mount(SelectMenu, {
+      attachTo: document.body,
+      props: { modelValue: "all", options, ariaLabel: "日志级别" },
+    });
+    const trigger = wrapper.get(".select-trigger");
+    await trigger.trigger("click");
+
+    const listbox = document.body.querySelector<HTMLElement>(".select-panel");
+    expect(listbox).not.toBeNull();
+    expect(trigger.attributes("aria-controls")).toBe(listbox!.id);
+
+    await trigger.trigger("keydown", { key: "ArrowDown" });
+    const activeId = trigger.attributes("aria-activedescendant");
+    expect(activeId).toBeTruthy();
+    expect(document.getElementById(activeId!)?.textContent).toContain("Info");
+
+    wrapper.unmount();
+  });
 });

@@ -54,11 +54,20 @@ const percent = computed(() => usagePercent(props.app.quotaBucket));
       <h2>{{ app.snapshot?.loginInProgress ? "正在等待浏览器授权" : "登录后开始本机代理" }}</h2>
       <p class="signed-out-copy">
         {{ app.snapshot?.loginInProgress
-          ? "请在弹出的系统浏览器中完成华为账号登录，完成后窗口会自动更新。"
+          ? "请在弹出的系统浏览器中完成华为账号登录，完成后窗口会自动更新；超过 2 分钟将自动结束等待。"
           : "DevEco Bridge 使用自己的华为登录态，不会读取或修改 DevEco Code 的凭据。" }}
       </p>
       <button v-if="!app.snapshot?.loginInProgress" class="primary large" :disabled="app.busy" @click="app.login">
         <CircleUserRound :size="17" />登录华为账号
+      </button>
+      <button
+        v-else
+        type="button"
+        class="secondary large"
+        :disabled="app.busy"
+        @click="app.cancelLogin"
+      >
+        取消登录
       </button>
     </div>
 
@@ -81,7 +90,12 @@ const percent = computed(() => usagePercent(props.app.quotaBucket));
               <strong>{{ formatTokens(app.quotaBucket.remaining) }} 剩余</strong>
             </div>
             <div class="progress-track" role="progressbar" :aria-valuenow="Math.round(percent)">
-              <span :style="{ width: `${percent}%` }" />
+              <span
+                :style="{
+                  width: `${percent}%`,
+                  minWidth: percent > 0 ? '2px' : '0',
+                }"
+              />
             </div>
             <div class="usage-meta">
               <span>已用 {{ formatTokens(app.quotaBucket.used) }}</span>

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, useId } from "vue";
 import { Check, ChevronDown } from "@lucide/vue";
 
 const props = withDefaults(
@@ -22,12 +22,20 @@ const open = ref(false);
 const highlighted = ref(-1);
 const panelStyle = ref<Record<string, string>>({});
 const PANEL_MIN_WIDTH = 148;
+const baseId = useId();
+const listboxId = `${baseId}-listbox`;
+const optionId = (index: number) => `${baseId}-option-${index}`;
 
 const selectedIndex = computed(() =>
   props.options.findIndex((option) => option.value === props.modelValue),
 );
 const selectedLabel = computed(
   () => props.options[selectedIndex.value]?.label ?? "请选择",
+);
+const activeDescendant = computed(() =>
+  open.value && highlighted.value >= 0
+    ? optionId(highlighted.value)
+    : undefined,
 );
 
 function firstEnabled(from: number, direction: 1 | -1): number {
@@ -168,6 +176,8 @@ onBeforeUnmount(() => {
       role="combobox"
       :aria-label="ariaLabel"
       :aria-expanded="open"
+      :aria-controls="listboxId"
+      :aria-activedescendant="activeDescendant"
       aria-haspopup="listbox"
       :disabled="disabled"
       @click="open ? close() : show()"
@@ -180,6 +190,7 @@ onBeforeUnmount(() => {
       <div
         v-if="open"
         ref="panel"
+        :id="listboxId"
         class="select-panel"
         role="listbox"
         :aria-label="ariaLabel"
@@ -190,6 +201,7 @@ onBeforeUnmount(() => {
           v-for="(option, index) in options"
           :key="option.value"
           type="button"
+          :id="optionId(index)"
           role="option"
           class="select-option"
           :class="{ highlighted: highlighted === index }"

@@ -1,4 +1,4 @@
-import { shallowMount } from "@vue/test-utils";
+import { flushPromises, mount, shallowMount } from "@vue/test-utils";
 import { describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -6,7 +6,7 @@ const mocks = vi.hoisted(() => ({
     tab: "connect",
     error: "加载失败",
     notice: "已保存",
-    pendingRemoval: null,
+    pendingRemoval: null as { userName: string; displayName: string } | null,
     accounts: [],
     snapshot: null,
     busy: false,
@@ -44,6 +44,24 @@ describe("App", () => {
 
     await wrapper.get('[aria-label="关闭提示"]').trigger("click");
     expect(mocks.app.clearNotice).toHaveBeenCalledOnce();
+    wrapper.unmount();
+  });
+
+  it("focuses the removal dialog and closes it with Escape", async () => {
+    mocks.app.pendingRemoval = { userName: "alice", displayName: "alice" };
+    const wrapper = mount(App, { attachTo: document.body });
+    await flushPromises();
+
+    const dialog = document.body.querySelector(".confirm-dialog");
+    expect(dialog).not.toBeNull();
+    expect(document.activeElement?.textContent).toContain("取消");
+
+    dialog!.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    );
+    expect(mocks.app.cancelRemoveAccount).toHaveBeenCalledOnce();
+
+    mocks.app.pendingRemoval = null;
     wrapper.unmount();
   });
 });

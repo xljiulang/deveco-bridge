@@ -71,6 +71,7 @@ pub fn run() {
             commands::dismiss_error,
             commands::save_settings,
             commands::start_login,
+            commands::cancel_login,
             commands::logout,
             commands::activate_account,
             commands::remove_account,

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {
   AlertTriangle,
+  FileText,
   FolderOpen,
   ListFilter,
   RefreshCw,
@@ -123,7 +124,7 @@ defineProps<{ app: DesktopApp }>();
           :key="trace.id"
           type="button"
           class="http-log-row"
-          :aria-label="`${trace.method} ${trace.path}，状态 ${trace.status}，请求 ${formatBytes(trace.requestBytes)}，响应 ${formatBytes(trace.responseBytes)}，耗时 ${trace.elapsedMs} 毫秒`"
+          :aria-label="`${trace.method} ${trace.path}，状态 ${trace.status}，请求 ${formatBytes(trace.requestBytes)}，响应 ${formatBytes(trace.responseBytes)}，耗时 ${trace.elapsedMs} 毫秒，点击打开请求和响应文件`"
           @click="app.openTrace(trace.id)"
         >
           <span class="http-log-main">
@@ -148,7 +149,7 @@ defineProps<{ app: DesktopApp }>();
           >
             已截断
           </span>
-          <FolderOpen :size="15" aria-hidden="true" />
+          <FileText :size="15" aria-hidden="true" />
         </button>
       </div>
     </template>

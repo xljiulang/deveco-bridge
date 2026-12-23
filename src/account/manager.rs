@@ -14,6 +14,12 @@ struct RuntimeState {
     status: AccountStatus,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IssuedAccessToken {
+    pub user_name: String,
+    pub token: String,
+}
+
 pub struct AccountManager {
     store: AccountStore,
     state: Mutex<RuntimeState>,
@@ -27,14 +33,28 @@ impl AccountManager {
     }
 
     pub fn with_store(store: AccountStore) -> Self {
-        let (book, status) = match store.load_book() {
-            Ok(book) => {
+        let (book, status, cleaned) = match store.load_book() {
+            Ok(mut book) => {
+                let before = book.accounts.len();
+                book.accounts
+                    .retain(|account| !account.jwt_token.trim().is_empty());
+                let mut cleaned = book.accounts.len() != before;
+                if let Some(active) = book.active_user_name.as_deref() {
+                    if !book
+                        .accounts
+                        .iter()
+                        .any(|account| account.user_name.eq_ignore_ascii_case(active))
+                    {
+                        book.active_user_name = None;
+                        cleaned = true;
+                    }
+                }
                 let status = if let Some(account) = book.active_account() {
                     status_from_account(account, None)
                 } else {
                     AccountStatus::default()
                 };
-                (book, status)
+                (book, status, cleaned)
             }
             Err(error) => (
                 AccountBook::default(),
@@ -43,8 +63,12 @@ impl AccountManager {
                     error: Some(error.to_string()),
                     ..AccountStatus::default()
                 },
+                false,
             ),
         };
+        if cleaned {
+            let _ = store.save_book(&book);
+        }
         Self {
             store,
             state: Mutex::new(RuntimeState { book, status }),
@@ -159,6 +183,37 @@ impl AccountManager {
         runtime.status.clone()
     }
 
+    pub fn set_error(&self, message: impl Into<String>) -> AccountStatus {
+        let mut runtime = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let message = Some(message.into());
+        if runtime.status.state == AccountState::Connected {
+            runtime.status.error = message;
+        } else {
+            runtime.status = AccountStatus {
+                state: AccountState::Failed,
+                error: message,
+                ..AccountStatus::default()
+            };
+        }
+        runtime.status.clone()
+    }
+
+    pub fn reset_login_state(&self) -> AccountStatus {
+        let mut runtime = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if runtime.status.state == AccountState::Failed {
+            runtime.status = AccountStatus::default();
+        } else {
+            runtime.status.error = None;
+        }
+        runtime.status.clone()
+    }
+
     pub fn accounts(&self) -> Vec<SavedAccount> {
         let runtime = self
             .state
@@ -204,59 +259,141 @@ impl AccountManager {
         F: FnOnce(String) -> Fut,
         Fut: Future<Output = Result<RefreshResult, AccountError>>,
     {
+        self.ensure_access_token_issued(now_ms, refresh)
+            .await
+            .map(|issued| issued.token)
+    }
+
+    pub async fn ensure_access_token_issued<F, Fut>(
+        &self,
+        now_ms: i64,
+        refresh: F,
+    ) -> Result<IssuedAccessToken, AccountError>
+    where
+        F: FnOnce(String) -> Fut,
+        Fut: Future<Output = Result<RefreshResult, AccountError>>,
+    {
+        self.ensure_access_token_inner(None, now_ms, refresh).await
+    }
+
+    pub async fn ensure_access_token_for<F, Fut>(
+        &self,
+        user_name: &str,
+        now_ms: i64,
+        refresh: F,
+    ) -> Result<IssuedAccessToken, AccountError>
+    where
+        F: FnOnce(String) -> Fut,
+        Fut: Future<Output = Result<RefreshResult, AccountError>>,
+    {
+        self.ensure_access_token_inner(Some(user_name), now_ms, refresh)
+            .await
+    }
+
+    async fn ensure_access_token_inner<F, Fut>(
+        &self,
+        expected_user_name: Option<&str>,
+        now_ms: i64,
+        refresh: F,
+    ) -> Result<IssuedAccessToken, AccountError>
+    where
+        F: FnOnce(String) -> Fut,
+        Fut: Future<Output = Result<RefreshResult, AccountError>>,
+    {
         let account = active_account(self)?;
+        if expected_user_name
+            .is_some_and(|expected| !account.user_name.eq_ignore_ascii_case(expected))
+        {
+            return Err(AccountError::NoActiveAccount);
+        }
+        let user_name = account.user_name.clone();
         let refresh_at = now_ms.saturating_add(ACCESS_TOKEN_REFRESH_LEEWAY_MS);
         if account.expires_at > refresh_at {
-            return Ok(account.access_token);
+            return Ok(IssuedAccessToken {
+                user_name,
+                token: account.access_token,
+            });
         }
 
         let _guard = self.refresh_lock.lock().await;
         let account = active_account(self)?;
+        if !account.user_name.eq_ignore_ascii_case(&user_name) {
+            return Err(AccountError::NoActiveAccount);
+        }
         if account.expires_at > refresh_at {
-            return Ok(account.access_token);
+            return Ok(IssuedAccessToken {
+                user_name,
+                token: account.access_token,
+            });
         }
         if account.jwt_token.trim().is_empty() {
             let error = AccountError::SessionExpired("缺少华为登录令牌".to_string());
-            self.mark_expired(error.to_string());
+            self.mark_expired_for(&user_name, error.user_message());
             return Err(error);
         }
         let refreshed = match refresh(account.jwt_token.clone()).await {
             Ok(refreshed) => refreshed,
             Err(error) => {
-                self.remember_refresh_error(&error);
+                self.remember_refresh_error(&user_name, &error);
                 return Err(error);
             }
         };
-        self.apply_refreshed(refreshed)
+        let token = self.apply_refreshed_for(&user_name, refreshed)?;
+        Ok(IssuedAccessToken { user_name, token })
     }
 
     pub async fn force_refresh<F, Fut>(
         &self,
-        _now_ms: i64,
+        now_ms: i64,
         refresh: F,
     ) -> Result<String, AccountError>
     where
         F: FnOnce(String) -> Fut,
         Fut: Future<Output = Result<RefreshResult, AccountError>>,
     {
+        let user_name = active_account(self)?.user_name;
+        self.force_refresh_for(&user_name, now_ms, refresh)
+            .await
+            .map(|issued| issued.token)
+    }
+
+    pub async fn force_refresh_for<F, Fut>(
+        &self,
+        user_name: &str,
+        _now_ms: i64,
+        refresh: F,
+    ) -> Result<IssuedAccessToken, AccountError>
+    where
+        F: FnOnce(String) -> Fut,
+        Fut: Future<Output = Result<RefreshResult, AccountError>>,
+    {
         let _guard = self.refresh_lock.lock().await;
         let account = active_account(self)?;
+        if !account.user_name.eq_ignore_ascii_case(user_name) {
+            return Err(AccountError::NoActiveAccount);
+        }
+        let user_name = account.user_name;
         if account.jwt_token.trim().is_empty() {
             let error = AccountError::SessionExpired("缺少华为登录令牌".to_string());
-            self.mark_expired(error.to_string());
+            self.mark_expired_for(&user_name, error.user_message());
             return Err(error);
         }
         let refreshed = match refresh(account.jwt_token.clone()).await {
             Ok(refreshed) => refreshed,
             Err(error) => {
-                self.remember_refresh_error(&error);
+                self.remember_refresh_error(&user_name, &error);
                 return Err(error);
             }
         };
-        self.apply_refreshed(refreshed)
+        let token = self.apply_refreshed_for(&user_name, refreshed)?;
+        Ok(IssuedAccessToken { user_name, token })
     }
 
-    fn apply_refreshed(&self, refreshed: RefreshResult) -> Result<String, AccountError> {
+    fn apply_refreshed_for(
+        &self,
+        expected_user_name: &str,
+        refreshed: RefreshResult,
+    ) -> Result<String, AccountError> {
         let mut runtime = self
             .state
             .lock()
@@ -266,6 +403,9 @@ impl AccountManager {
             .active_user_name
             .clone()
             .ok_or(AccountError::NoActiveAccount)?;
+        if !active_name.eq_ignore_ascii_case(expected_user_name) {
+            return Err(AccountError::NoActiveAccount);
+        }
         let stored = runtime
             .book
             .account_mut(&active_name)
@@ -282,35 +422,44 @@ impl AccountManager {
     }
 
     pub fn mark_expired(&self, message: impl Into<String>) {
-        let changed = {
+        let active_user_name = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .book
+            .active_user_name
+            .clone();
+        let Some(active_user_name) = active_user_name else {
+            return;
+        };
+        self.mark_expired_for(&active_user_name, message);
+    }
+
+    pub fn mark_expired_for(&self, user_name: &str, message: impl Into<String>) {
+        {
             let mut runtime = self
                 .state
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let mut changed = false;
-            if let Some(active_user_name) = runtime.book.active_user_name.take() {
-                runtime
-                    .book
-                    .accounts
-                    .retain(|account| !account.user_name.eq_ignore_ascii_case(&active_user_name));
-                let _ = self.store.save_book(&runtime.book);
-                changed = true;
+            let Some(active_user_name) = runtime.book.active_user_name.clone() else {
+                return;
+            };
+            if !active_user_name.eq_ignore_ascii_case(user_name) {
+                return;
             }
-            let next_status = AccountStatus {
+            runtime
+                .book
+                .accounts
+                .retain(|account| !account.user_name.eq_ignore_ascii_case(&active_user_name));
+            runtime.book.active_user_name = None;
+            let _ = self.store.save_book(&runtime.book);
+            runtime.status = AccountStatus {
                 state: AccountState::Expired,
                 user_name: None,
                 display_name: None,
                 error: Some(message.into()),
                 expires_at: None,
             };
-            if runtime.status != next_status {
-                runtime.status = next_status;
-                changed = true;
-            }
-            changed
-        };
-        if !changed {
-            return;
         }
         let listener = self
             .session_expired_listener
@@ -322,9 +471,9 @@ impl AccountManager {
         }
     }
 
-    fn remember_refresh_error(&self, error: &AccountError) {
+    fn remember_refresh_error(&self, user_name: &str, error: &AccountError) {
         if matches!(error, AccountError::SessionExpired(_)) {
-            self.mark_expired(error.to_string());
+            self.mark_expired_for(user_name, error.user_message());
         }
     }
 }
@@ -363,7 +512,7 @@ mod tests {
     #[test]
     fn empty_refreshed_token_keeps_stored_refresh_token() {
         let temp = tempfile::tempdir().unwrap();
-        let store = AccountStore::new(&temp.path().join("accounts.bin"));
+        let store = AccountStore::new(temp.path().join("accounts.bin"));
         let manager = AccountManager::with_store(store);
         manager
             .complete_login(LoginResult {
@@ -378,17 +527,62 @@ mod tests {
             .unwrap();
 
         manager
-            .apply_refreshed(RefreshResult {
-                access_token: "new-access".to_string(),
-                refresh_token: String::new(),
-                expires_at: i64::MAX - 1,
-                is_real_name: false,
-            })
+            .apply_refreshed_for(
+                "alice",
+                RefreshResult {
+                    access_token: "new-access".to_string(),
+                    refresh_token: String::new(),
+                    expires_at: i64::MAX - 1,
+                    is_real_name: false,
+                },
+            )
             .unwrap();
 
         let runtime = manager.state.lock().unwrap();
         let account = runtime.book.active_account().unwrap();
         assert_eq!(account.refresh_token, "stored-refresh");
         assert_eq!(account.access_token, "new-access");
+    }
+
+    #[test]
+    fn loading_accounts_drops_unrecoverable_empty_jwt_records() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("accounts.bin");
+        let book = AccountBook {
+            version: 1,
+            active_user_name: Some("alice".to_string()),
+            accounts: vec![
+                StoredAccount {
+                    user_id: "id-alice".to_string(),
+                    user_name: "alice".to_string(),
+                    access_token: "a-token".to_string(),
+                    refresh_token: "a-refresh".to_string(),
+                    jwt_token: String::new(),
+                    expires_at: i64::MAX,
+                    is_real_name: true,
+                    last_login_at: 1,
+                },
+                StoredAccount {
+                    user_id: "id-bob".to_string(),
+                    user_name: "bob".to_string(),
+                    access_token: "b-token".to_string(),
+                    refresh_token: "b-refresh".to_string(),
+                    jwt_token: "b-jwt".to_string(),
+                    expires_at: i64::MAX,
+                    is_real_name: true,
+                    last_login_at: 2,
+                },
+            ],
+        };
+        AccountStore::new(&path).save_book(&book).unwrap();
+
+        let manager = AccountManager::with_store(AccountStore::new(&path));
+
+        assert_eq!(manager.accounts().len(), 1);
+        assert_eq!(manager.accounts()[0].user_name, "bob");
+        assert_eq!(manager.status().state, AccountState::SignedOut);
+        let stored = AccountStore::new(&path).load_book().unwrap();
+        assert_eq!(stored.accounts.len(), 1);
+        assert!(stored.active_user_name.is_none());
     }
 }

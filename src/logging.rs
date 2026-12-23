@@ -43,6 +43,21 @@ impl Logger {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
+        if let Ok(content) = std::fs::read_to_string(&path) {
+            let entries = logger
+                .entries
+                .get_mut()
+                .unwrap_or_else(|error| error.into_inner());
+            for line in content.lines().rev() {
+                let Some(entry) = parse_entry(line) else {
+                    continue;
+                };
+                entries.push_front(entry);
+                if entries.len() >= logger.capacity {
+                    break;
+                }
+            }
+        }
         *logger
             .file
             .get_mut()
@@ -116,6 +131,20 @@ impl Logger {
     }
 }
 
+fn parse_entry(line: &str) -> Option<LogEntry> {
+    let (time, rest) = line.split_once(' ')?;
+    let rest = rest.strip_prefix('[')?;
+    let (level, message) = rest.split_once("] ")?;
+    if time.is_empty() || level.is_empty() {
+        return None;
+    }
+    Some(LogEntry {
+        time: time.to_string(),
+        level: level.to_string(),
+        message: redact_secrets(message),
+    })
+}
+
 pub fn redact_secrets(input: &str) -> String {
     let mut result = input.to_string();
     for (prefix, replacement) in [
@@ -186,6 +215,29 @@ mod tests {
 
         let text = std::fs::read_to_string(dir.path().join("deveco-bridge.log")).unwrap();
         assert!(text.contains("[info] application started"));
+    }
+
+    #[test]
+    fn file_sink_restores_recent_entries_and_skips_malformed_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("deveco-bridge.log");
+        std::fs::write(
+            &path,
+            "broken line\n\
+             2026-12-19T19:15:02+08:00 [info] first message\n\
+             2026-12-19T19:16:44+08:00 [warn] second message\n\
+             2026-12-19T19:17:00+08:00 [error] third message\n",
+        )
+        .unwrap();
+
+        let logger = Logger::with_file(2, dir.path());
+        let entries = logger.recent(10);
+
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].level, "warn");
+        assert_eq!(entries[0].message, "second message");
+        assert_eq!(entries[1].level, "error");
+        assert_eq!(entries[1].message, "third message");
     }
 
     #[test]

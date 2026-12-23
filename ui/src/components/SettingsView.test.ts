@@ -54,8 +54,10 @@ describe("SettingsView", () => {
     });
 
     const number = wrapper.get('input[type="number"]');
+    const save = wrapper.get(".head-actions button");
     expect(number.attributes("aria-invalid")).toBe("true");
     expect(number.attributes("aria-describedby")).toBe("gateway-port-error");
+    expect(save.attributes("disabled")).toBeDefined();
     expect(wrapper.get("#gateway-port-error").text()).toContain("1 到 65535");
   });
 });

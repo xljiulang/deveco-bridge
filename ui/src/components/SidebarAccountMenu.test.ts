@@ -164,6 +164,88 @@ describe("SidebarAccountMenu", () => {
 
     wrapper.unmount();
   });
+
+  it("shows a cancel action while browser login is pending", async () => {
+    const cancelLogin = vi.fn().mockResolvedValue(undefined);
+    const wrapper = mount(SidebarAccountMenu, {
+      attachTo: document.body,
+      props: {
+        app: {
+          accounts: [],
+          accountConnected: false,
+          accountBusy: null,
+          busy: false,
+          snapshot: { loginInProgress: true, account: {} },
+          statusLabel: "等待浏览器授权",
+          login: vi.fn(),
+          cancelLogin,
+          switchAccount: vi.fn(),
+          signOut: vi.fn(),
+          requestRemoveAccount: vi.fn(),
+        } as never,
+      },
+    });
+
+    await wrapper.get(".account-trigger").trigger("click");
+    const cancel = [...document.body.querySelectorAll("button")].find((button) =>
+      button.textContent?.includes("取消登录"),
+    ) as HTMLElement;
+    expect(cancel).toBeTruthy();
+    cancel.click();
+    await flushMicrotasks();
+
+    expect(cancelLogin).toHaveBeenCalledOnce();
+    expect(document.body.querySelector(".account-popover")).toBeNull();
+    wrapper.unmount();
+  });
+
+  it("keeps the popover open until an account switch completes", async () => {
+    let resolveSwitch!: () => void;
+    const switchAccount = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveSwitch = resolve;
+        }),
+    );
+    const wrapper = mount(SidebarAccountMenu, {
+      attachTo: document.body,
+      props: {
+        app: {
+          accounts: [
+            {
+              userName: "bob",
+              displayName: "bob",
+              active: false,
+              lastLoginAt: 1,
+              expiresAt: 2,
+            },
+          ],
+          accountConnected: true,
+          accountBusy: null,
+          busy: false,
+          snapshot: { account: { displayName: "alice" } },
+          statusLabel: "在线",
+          login: vi.fn(),
+          cancelLogin: vi.fn(),
+          switchAccount,
+          signOut: vi.fn(),
+          requestRemoveAccount: vi.fn(),
+        } as never,
+      },
+    });
+
+    await wrapper.get(".account-trigger").trigger("click");
+    (document.body.querySelector(".saved-account-main") as HTMLElement).click();
+    await flushMicrotasks();
+
+    expect(switchAccount).toHaveBeenCalledWith("bob");
+    expect(document.body.querySelector(".account-popover")).not.toBeNull();
+
+    resolveSwitch();
+    await flushMicrotasks();
+    expect(document.body.querySelector(".account-popover")).toBeNull();
+    wrapper.unmount();
+  });
 });
 
 async function flushMicrotasks() {

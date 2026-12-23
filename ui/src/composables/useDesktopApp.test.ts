@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   getSnapshot: vi.fn(),
   dismissError: vi.fn(),
+  cancelLogin: vi.fn(),
   refreshQuota: vi.fn(),
   getLogs: vi.fn(),
   listHttpTraces: vi.fn(),
@@ -13,6 +14,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("../api", () => ({
   activateAccount: vi.fn(),
+  cancelLogin: mocks.cancelLogin,
   dismissError: mocks.dismissError,
   getLogs: mocks.getLogs,
   getSnapshot: mocks.getSnapshot,
@@ -89,6 +91,7 @@ describe("useDesktopApp", () => {
     vi.clearAllMocks();
     mocks.getSnapshot.mockResolvedValue(snapshot());
     mocks.dismissError.mockResolvedValue(snapshot());
+    mocks.cancelLogin.mockResolvedValue(snapshot());
     mocks.refreshQuota.mockResolvedValue(snapshot());
     mocks.getLogs.mockResolvedValue([]);
     mocks.listHttpTraces.mockResolvedValue([]);
@@ -260,6 +263,32 @@ describe("useDesktopApp", () => {
     await app.refresh();
 
     expect(app.error).toBe("监听端口必须在 1 到 65535 之间");
+    wrapper.unmount();
+  });
+
+  it("clears a log loading error after a later successful refresh", async () => {
+    const wrapper = mount(Harness);
+    await flushPromises();
+    const app = (wrapper.vm as unknown as { app: ReturnType<typeof useDesktopApp> }).app;
+
+    mocks.getLogs.mockRejectedValueOnce(new Error("日志读取失败"));
+    await app.loadLogs();
+    expect(app.error).toBe("日志读取失败");
+
+    await app.loadLogs();
+    expect(app.error).toBeNull();
+    wrapper.unmount();
+  });
+
+  it("cancels browser login and reports the outcome", async () => {
+    const wrapper = mount(Harness);
+    await flushPromises();
+    const app = (wrapper.vm as unknown as { app: ReturnType<typeof useDesktopApp> }).app;
+
+    await app.cancelLogin();
+
+    expect(mocks.cancelLogin).toHaveBeenCalledOnce();
+    expect(app.notice).toBe("已取消登录");
     wrapper.unmount();
   });
 

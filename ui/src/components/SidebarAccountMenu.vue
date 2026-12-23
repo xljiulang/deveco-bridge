@@ -6,11 +6,12 @@ import {
   LogOut,
   Plus,
   Trash2,
+  X,
 } from "@lucide/vue";
 import { nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import type { DesktopApp } from "../composables/useDesktopApp";
 
-defineProps<{ app: DesktopApp }>();
+const props = defineProps<{ app: DesktopApp }>();
 const open = ref(false);
 const trigger = ref<HTMLButtonElement | null>(null);
 const panel = ref<HTMLElement | null>(null);
@@ -63,6 +64,14 @@ async function runAccountAction(action: () => Promise<unknown> | unknown) {
   open.value = false;
   await action();
   await nextTick();
+  trigger.value?.focus();
+}
+
+async function switchSavedAccount(userName: string) {
+  if (props.app.busy || props.app.accountBusy !== null) return;
+  await props.app.switchAccount(userName);
+  await nextTick();
+  open.value = false;
   trigger.value?.focus();
 }
 
@@ -129,7 +138,7 @@ onBeforeUnmount(() => {
         <button
           class="saved-account-main"
           :disabled="app.busy || app.accountBusy !== null"
-          @click="runAccountAction(() => app.switchAccount(account.userName))"
+          @click="switchSavedAccount(account.userName)"
         >
           <span class="avatar small">
             <LoaderCircle
@@ -148,16 +157,35 @@ onBeforeUnmount(() => {
         <button
           class="icon-button"
           :aria-label="`移除 ${account.displayName}`"
+          :disabled="app.busy || app.accountBusy !== null"
           @click="removeAccount(() => app.requestRemoveAccount(account.userName))"
         >
           <Trash2 :size="14" />
         </button>
       </div>
       <div class="account-popover-actions">
-        <button class="secondary" :disabled="app.busy" @click="runAccountAction(app.login)">
+        <button
+          v-if="app.snapshot?.loginInProgress"
+          class="secondary"
+          :disabled="app.busy"
+          @click="runAccountAction(app.cancelLogin)"
+        >
+          <X :size="15" />取消登录
+        </button>
+        <button
+          v-else
+          class="secondary"
+          :disabled="app.busy || app.accountBusy !== null"
+          @click="runAccountAction(app.login)"
+        >
           <Plus :size="15" />添加华为账号
         </button>
-        <button v-if="app.accountConnected" class="secondary" :disabled="app.busy" @click="runAccountAction(app.signOut)">
+        <button
+          v-if="app.accountConnected"
+          class="secondary"
+          :disabled="app.busy || app.accountBusy !== null"
+          @click="runAccountAction(app.signOut)"
+        >
           <LogOut :size="15" />退出当前账号
         </button>
       </div>
@@ -173,7 +201,13 @@ onBeforeUnmount(() => {
       @click="toggle"
     >
       <span class="avatar">
-        <CircleUserRound v-if="!app.accountConnected" :size="21" />
+        <LoaderCircle
+          v-if="app.snapshot?.loginInProgress"
+          class="spin"
+          :size="18"
+          aria-hidden="true"
+        />
+        <CircleUserRound v-else-if="!app.accountConnected" :size="21" />
         <template v-else>{{ (app.snapshot?.account.displayName || "H").slice(0, 1).toUpperCase() }}</template>
       </span>
       <span class="account-trigger-copy">

@@ -1,5 +1,5 @@
 use super::GatewayError;
-use crate::account::{refresh_access_token, AccountManager};
+use crate::account::{refresh_access_token, AccountManager, IssuedAccessToken};
 use crate::deveco_api::{DevEcoClient, ModelCatalog};
 use crate::http_trace::HttpTraceStore;
 use crate::logging::Logger;
@@ -20,24 +20,27 @@ pub struct GatewayState {
 }
 
 impl GatewayState {
-    pub(super) async fn ensure_token(&self) -> Result<String, GatewayError> {
+    pub(super) async fn ensure_token(&self) -> Result<IssuedAccessToken, GatewayError> {
         let client = self.client.clone();
         let logger = Arc::clone(&self.logger);
         let now = chrono::Utc::now().timestamp_millis();
         self.account
-            .ensure_access_token(now, |jwt| async move {
+            .ensure_access_token_issued(now, |jwt| async move {
                 refresh_access_token(client, logger, jwt).await
             })
             .await
             .map_err(GatewayError::from)
     }
 
-    pub(super) async fn force_refresh_token(&self) -> Result<String, GatewayError> {
+    pub(super) async fn force_refresh_token(
+        &self,
+        user_name: &str,
+    ) -> Result<IssuedAccessToken, GatewayError> {
         let client = self.client.clone();
         let logger = Arc::clone(&self.logger);
         let now = chrono::Utc::now().timestamp_millis();
         self.account
-            .force_refresh(now, |jwt| async move {
+            .force_refresh_for(user_name, now, |jwt| async move {
                 refresh_access_token(client, logger, jwt).await
             })
             .await

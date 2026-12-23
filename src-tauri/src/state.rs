@@ -5,7 +5,7 @@ use deveco_bridge::lifecycle::AppLifecycleMutex;
 use deveco_bridge::logging::Logger;
 use deveco_bridge::settings::{Settings, SettingsStore};
 use serde::Serialize;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Serialize)]
@@ -59,6 +59,8 @@ pub struct DesktopState {
     pub catalog: tokio::sync::RwLock<ModelCatalog>,
     pub quota: tokio::sync::RwLock<Option<QuotaSnapshot>>,
     pub login_in_progress: AtomicBool,
+    pub login_generation: AtomicU64,
+    pub login_cancel: tokio::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     pub session_transition: SessionTransitionGate,
     _lifecycle_mutex: AppLifecycleMutex,
 }
@@ -151,6 +153,8 @@ pub fn initialize_state(lifecycle_mutex: AppLifecycleMutex) -> Result<Arc<Deskto
         catalog: tokio::sync::RwLock::new(catalog),
         quota: tokio::sync::RwLock::new(None),
         login_in_progress: AtomicBool::new(false),
+        login_generation: AtomicU64::new(0),
+        login_cancel: tokio::sync::Mutex::new(None),
         session_transition: SessionTransitionGate::default(),
         _lifecycle_mutex: lifecycle_mutex,
     });

@@ -2,7 +2,7 @@ mod manager;
 mod model;
 mod store;
 
-pub use manager::AccountManager;
+pub use manager::{AccountManager, IssuedAccessToken};
 pub use model::{AccountState, AccountStatus, LoginResult, RefreshResult, SavedAccount};
 pub use store::AccountStore;
 
@@ -32,6 +32,16 @@ impl AccountError {
             Self::Refresh(error.to_string())
         }
     }
+
+    pub fn user_message(&self) -> String {
+        match self {
+            Self::Storage(_) => "账号存储失败，请重新登录".to_string(),
+            Self::NoActiveAccount => "尚未登录华为账号".to_string(),
+            Self::NotFound(name) => format!("找不到已保存账号 {name}"),
+            Self::SessionExpired(_) => "华为登录已失效，请重新登录".to_string(),
+            Self::Refresh(_) => "刷新华为账号失败，请稍后重试".to_string(),
+        }
+    }
 }
 
 impl fmt::Display for AccountError {
@@ -40,8 +50,8 @@ impl fmt::Display for AccountError {
             Self::Storage(message) => write!(f, "账号存储失败: {message}"),
             Self::NoActiveAccount => write!(f, "尚未登录华为账号"),
             Self::NotFound(name) => write!(f, "找不到已保存账号 {name}"),
-            Self::SessionExpired(message) => write!(f, "华为登录已失效，请重新登录: {message}"),
-            Self::Refresh(message) => write!(f, "刷新华为账号失败: {message}"),
+            Self::SessionExpired(message) => write!(f, "华为登录已失效，请重新登录：{message}"),
+            Self::Refresh(message) => write!(f, "刷新华为账号失败：{message}"),
         }
     }
 }
@@ -90,7 +100,7 @@ pub async fn refresh_access_token(
             if matches!(&error, AccountError::SessionExpired(_)) {
                 logger.log("warn", "华为登录已失效，需要重新登录");
             } else {
-                logger.log("warn", format!("刷新访问令牌失败，保留当前账号: {error}"));
+                logger.log("warn", format!("刷新访问令牌失败，保留当前账号：{error}"));
             }
             Err(error)
         }
