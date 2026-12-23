@@ -1,4 +1,5 @@
 mod account_refresh;
+mod app_icon;
 mod commands;
 mod file_commands;
 mod login;
@@ -32,7 +33,12 @@ pub fn run() {
                 commands::exit_with_shutdown(app.handle().clone());
                 return Ok(());
             }
-            tray::setup(app)?;
+            let icon = app_icon::load()?;
+            let main_window = app
+                .get_webview_window("main")
+                .ok_or_else(|| tauri::Error::AssetNotFound("main window".to_string()))?;
+            main_window.set_icon(icon.clone())?;
+            tray::setup(app, icon)?;
             let state = state::initialize_state(lifecycle_mutex)?;
             let state_weak = std::sync::Arc::downgrade(&state);
             let app_handle_for_events = app.handle().clone();

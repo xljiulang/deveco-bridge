@@ -22,6 +22,7 @@ try {
     if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
         throw "Debug executable was not created: $exe"
     }
+    & (Join-Path $PSScriptRoot "verify-windows-icon.ps1") -Executable $exe
     Write-Host "Debug executable: $exe"
 }
 finally {

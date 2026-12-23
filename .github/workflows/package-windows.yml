@@ -94,8 +94,8 @@ jobs:
             },
             @{
               Path = "src-tauri/icons/icon.ico"
-              Length = 53443
-              Sha256 = "31A684AAF0F66255E27D3773A87F77D9CB76FFE04A93CF9B493CE62202764470"
+              Length = 34494
+              Sha256 = "1BAE559EB59D08742E78F543F0C6EB4279E90F0DDF871D974EBE08049797785A"
             }
           )
 
@@ -208,6 +208,7 @@ jobs:
           if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) {
             throw "Missing release executable: $executable"
           }
+          & scripts/verify-windows-icon.ps1 -Executable $executable
 
       - name: Install Inno Setup 6.7.3
         shell: pwsh
@@ -271,12 +272,7 @@ jobs:
             throw "Expected exactly one installer, found $($setups.Count)"
           }
 
-          Add-Type -AssemblyName System.Drawing
-          $icon = [System.Drawing.Icon]::ExtractAssociatedIcon($setups[0].FullName)
-          if ($null -eq $icon) {
-            throw "Installer executable has no associated icon"
-          }
-          $icon.Dispose()
+          & scripts/verify-windows-icon.ps1 -Executable $setups[0].FullName
 
           $installDir = Join-Path $env:RUNNER_TEMP "deveco-bridge-install-${{ github.run_id }}"
           $runKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
