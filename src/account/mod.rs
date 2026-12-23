@@ -1,9 +1,12 @@
+mod login_state;
 mod manager;
 mod model;
 mod session;
 mod store;
 
+pub use login_state::{LoginState, LoginTicket};
 pub use manager::{AccountManager, IssuedAccessToken};
+pub type AccountService = AccountManager;
 pub use model::{AccountState, AccountStatus, LoginResult, RefreshResult, SavedAccount};
 pub use store::AccountStore;
 

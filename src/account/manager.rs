@@ -1,6 +1,7 @@
 use super::model::{AccountState, AccountStatus, LoginResult, SavedAccount, StoredAccount};
 use super::store::{state_for, AccountBook, AccountStore};
 use super::AccountError;
+use super::LoginState;
 use chrono::Utc;
 use std::sync::{Arc, Mutex};
 
@@ -25,6 +26,7 @@ pub struct AccountManager {
     pub(super) state: Mutex<RuntimeState>,
     pub(super) refresh_lock: tokio::sync::Mutex<()>,
     pub(super) session_expired_listener: Mutex<Option<SessionExpiredListener>>,
+    pub(super) login_state: LoginState,
 }
 
 impl AccountManager {
@@ -86,6 +88,7 @@ impl AccountManager {
             }),
             refresh_lock: tokio::sync::Mutex::new(()),
             session_expired_listener: Mutex::new(None),
+            login_state: LoginState::default(),
         }
     }
 
@@ -264,6 +267,10 @@ impl AccountManager {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .revision
+    }
+
+    pub fn login_state(&self) -> &LoginState {
+        &self.login_state
     }
 }
 

@@ -100,7 +100,7 @@ pub async fn start_login(
     app: AppHandle,
     state: State<'_, Arc<DesktopState>>,
 ) -> Result<AccountStatus, CommandError> {
-    let Some(ticket) = state.login.try_begin().await else {
+    let Some(ticket) = state.account.login_state().try_begin().await else {
         return Err(CommandError::new(
             "login_in_progress",
             "已有华为账号登录正在进行",
@@ -114,7 +114,7 @@ pub async fn start_login(
             state
                 .logger
                 .log("error", format!("启动华为登录失败: {error}"));
-            state.login.finish(generation).await;
+            state.account.login_state().finish(generation).await;
             return Err(CommandError::new(
                 "login_start_failed",
                 "无法绑定本机登录回调端口，请关闭占用端口的程序后重试",
@@ -126,7 +126,7 @@ pub async fn start_login(
         state
             .logger
             .log("error", format!("打开华为登录浏览器失败: {error}"));
-        state.login.finish(generation).await;
+        state.account.login_state().finish(generation).await;
         return Err(CommandError::new(
             "browser_open_failed",
             "无法打开系统浏览器，请检查默认浏览器设置",
@@ -136,7 +136,12 @@ pub async fn start_login(
     tauri::async_runtime::spawn(async move {
         let outcome = match wait_for_login_callback(session, cancel_rx, LOGIN_TIMEOUT).await {
             LoginWaitOutcome::Callback(callback) => {
-                if !state_for_task.login.is_current(generation).await {
+                if !state_for_task
+                    .account
+                    .login_state()
+                    .is_current(generation)
+                    .await
+                {
                     LoginOutcome::Cancelled
                 } else {
                     match complete_login(&callback.temp_token, &state_for_task, generation).await {
@@ -169,7 +174,8 @@ pub async fn start_login(
         };
         let account = Arc::clone(&state_for_task.account);
         let finished = state_for_task
-            .login
+            .account
+            .login_state()
             .finish_with(generation, move || match outcome {
                 LoginOutcome::Success => {}
                 LoginOutcome::Cancelled => {
@@ -198,7 +204,7 @@ async fn complete_login(
     state
         .session_transition
         .run(|| async {
-            if !state.login.is_current(generation).await {
+            if !state.account.login_state().is_current(generation).await {
                 return Err("已取消华为账号登录".to_string());
             }
             let login = state
@@ -206,7 +212,7 @@ async fn complete_login(
                 .login_from_temp_token(temp_token)
                 .await
                 .map_err(|error| error.to_string())?;
-            if !state.login.is_current(generation).await {
+            if !state.account.login_state().is_current(generation).await {
                 return Err("已取消华为账号登录".to_string());
             }
             state
@@ -226,7 +232,7 @@ pub async fn cancel_login(
     app: AppHandle,
     state: State<'_, Arc<DesktopState>>,
 ) -> Result<AccountStatus, CommandError> {
-    let cancelled = state.login.cancel().await;
+    let cancelled = state.account.login_state().cancel().await;
     if cancelled {
         state.account.reset_login_state();
     }

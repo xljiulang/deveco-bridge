@@ -7,8 +7,6 @@ use deveco_bridge::settings::{Settings, SettingsStore};
 use serde::Serialize;
 use std::sync::Arc;
 
-use crate::login::LoginState;
-
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GatewaySnapshot {
@@ -59,7 +57,6 @@ pub struct DesktopState {
     pub gateway_error: tokio::sync::Mutex<Option<String>>,
     pub catalog: tokio::sync::RwLock<ModelCatalog>,
     pub quota: tokio::sync::RwLock<Option<QuotaSnapshot>>,
-    pub login: LoginState,
     pub session_transition: SessionTransitionGate,
     _lifecycle_mutex: AppLifecycleMutex,
 }
@@ -98,7 +95,7 @@ impl DesktopState {
                 .to_string(),
             models: self.catalog.read().await.models.clone(),
             quota,
-            login_in_progress: self.login.in_progress().await,
+            login_in_progress: self.account.login_state().in_progress().await,
         }
     }
 
@@ -149,7 +146,6 @@ pub fn initialize_state(lifecycle_mutex: AppLifecycleMutex) -> Result<Arc<Deskto
         gateway_error: tokio::sync::Mutex::new(None),
         catalog: tokio::sync::RwLock::new(catalog),
         quota: tokio::sync::RwLock::new(None),
-        login: LoginState::default(),
         session_transition: SessionTransitionGate::default(),
         _lifecycle_mutex: lifecycle_mutex,
     });
