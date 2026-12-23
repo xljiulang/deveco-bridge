@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import SettingsView from "./SettingsView.vue";
 
 describe("SettingsView", () => {
-  it("associates visible labels with number and select controls", () => {
+  it("associates visible labels with number/checkbox and renders the custom select", () => {
     const wrapper = mount(SettingsView, {
       props: {
         app: {
@@ -14,6 +14,10 @@ describe("SettingsView", () => {
             launchAtLogin: true,
           },
           settingsDirty: false,
+          httpLogOptions: [
+            { value: "abnormal", label: "仅异常" },
+            { value: "all", label: "所有请求" },
+          ],
           busy: false,
           save: () => undefined,
         } as never,
@@ -21,13 +25,13 @@ describe("SettingsView", () => {
     });
 
     const number = wrapper.get('input[type="number"]').element as HTMLInputElement;
-    const select = wrapper.get("select").element as HTMLSelectElement;
+    const trigger = wrapper.get(".select-trigger");
+    expect(trigger.attributes("aria-label")).toBe("HTTP 日志记录策略");
     const checkbox = wrapper.get('input[type="checkbox"]').element as HTMLInputElement;
 
     expect(number.labels?.length).toBe(1);
     expect(number.labels?.[0].textContent).toContain("监听端口");
-    expect(select.labels?.length).toBe(1);
-    expect(select.labels?.[0].textContent).toContain("记录策略");
+    expect(trigger.text()).toContain("仅异常");
     expect(checkbox.labels?.length).toBe(1);
   });
 });

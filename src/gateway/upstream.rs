@@ -10,9 +10,12 @@ use rand::distributions::{Alphanumeric, DistString};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const STREAM_LIMIT: usize = 64 * 1024 * 1024;
+const UPSTREAM_MAX_ATTEMPTS: usize = 3;
+const UPSTREAM_RETRY_DELAYS: [Duration; UPSTREAM_MAX_ATTEMPTS - 1] =
+    [Duration::from_millis(500), Duration::from_secs(1)];
 
 pub struct UpstreamResponse {
     response: reqwest::Response,
@@ -91,8 +94,11 @@ impl GatewayState {
             .to_string();
         let request_body = serde_json::to_vec(request).unwrap_or_default();
         for attempt in 0..2 {
-            let response = self.send_chat_once(&token, request, session).await?;
+            let response = self
+                .send_chat_with_retries(&token, request, session)
+                .await?;
             let status = response.status();
+            let retry_after = response.headers().get(header::RETRY_AFTER).cloned();
             let content_type = response
                 .headers()
                 .get(header::CONTENT_TYPE)
@@ -138,9 +144,10 @@ impl GatewayState {
                         status_code, content_type
                     ),
                 );
-                return Err(GatewayError::InvalidUpstream(
-                    "上游没有返回 text/event-stream".to_string(),
-                ));
+                return Err(
+                    GatewayError::InvalidUpstream("上游没有返回 text/event-stream".to_string())
+                        .with_retry_after(retry_after.as_ref()),
+                );
             }
             self.logger.log(
                 "warn",
@@ -149,9 +156,66 @@ impl GatewayState {
                     status_code, content_type
                 ),
             );
-            return Err(GatewayError::Api(error));
+            return Err(
+                GatewayError::Api(error).with_retry_after(retry_after.as_ref())
+            );
         }
         Err(GatewayError::Api(DevEcoApiError::InvalidToken))
+    }
+
+    async fn send_chat_with_retries(
+        &self,
+        token: &str,
+        request: &Value,
+        session: Option<&str>,
+    ) -> Result<reqwest::Response, GatewayError> {
+        let mut retry_index = 0usize;
+        let mut transport_retry_used = false;
+        for attempt in 1..=UPSTREAM_MAX_ATTEMPTS {
+            match self.send_chat_once(token, request, session).await {
+                Ok(response) => {
+                    if is_retryable_upstream_status(response.status())
+                        && attempt < UPSTREAM_MAX_ATTEMPTS
+                    {
+                        let delay = upstream_retry_delay(retry_index);
+                        retry_index += 1;
+                        self.logger.log(
+                            "warn",
+                            format!(
+                                "gateway.upstream_retry attempt={attempt}/{UPSTREAM_MAX_ATTEMPTS} status={} delay_ms={}",
+                                response.status().as_u16(),
+                                delay.as_millis()
+                            ),
+                        );
+                        drop(response);
+                        tokio::time::sleep(delay).await;
+                        continue;
+                    }
+                    return Ok(response);
+                }
+                Err(error) => {
+                    let detail = error.to_string();
+                    if !transport_retry_used && attempt < UPSTREAM_MAX_ATTEMPTS {
+                        transport_retry_used = true;
+                        let delay = upstream_retry_delay(retry_index);
+                        retry_index += 1;
+                        self.logger.log(
+                            "warn",
+                            format!(
+                                "gateway.upstream_transport_retry attempt={attempt}/{UPSTREAM_MAX_ATTEMPTS} error={detail} delay_ms={}",
+                                delay.as_millis()
+                            ),
+                        );
+                        tokio::time::sleep(delay).await;
+                        continue;
+                    }
+                    return Err(GatewayError::Api(DevEcoApiError::Network(detail)));
+                }
+            }
+        }
+        Err(GatewayError::Api(DevEcoApiError::Network(
+            "连接上游失败".to_string(),
+        )))
     }
 
     async fn send_chat_once(
@@ -159,7 +223,7 @@ impl GatewayState {
         token: &str,
         request: &Value,
         session: Option<&str>,
-    ) -> Result<reqwest::Response, GatewayError> {
+    ) -> Result<reqwest::Response, reqwest::Error> {
         let chat_id = Alphanumeric.sample_string(&mut rand::thread_rng(), 32);
         let task_id = Alphanumeric.sample_string(&mut rand::thread_rng(), 32);
         let mut builder = self
@@ -179,7 +243,6 @@ impl GatewayState {
         builder
             .send()
             .await
-            .map_err(|error| GatewayError::Api(DevEcoApiError::Network(error.to_string())))
     }
 
     pub(super) async fn aggregate(
@@ -389,4 +452,19 @@ fn header_map_to_btree(headers: &reqwest::header::HeaderMap) -> BTreeMap<String,
             Some((name.as_str().to_string(), value.to_str().ok()?.to_string()))
         })
         .collect()
+}
+
+fn is_retryable_upstream_status(status: reqwest::StatusCode) -> bool {
+    matches!(status.as_u16(), 502..=504)
+}
+
+fn upstream_retry_delay(retry_index: usize) -> Duration {
+    UPSTREAM_RETRY_DELAYS
+        .get(retry_index)
+        .copied()
+        .unwrap_or_else(|| {
+            *UPSTREAM_RETRY_DELAYS
+                .last()
+                .expect("at least one retry delay")
+        })
 }

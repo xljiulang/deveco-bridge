@@ -5,8 +5,29 @@ import type { DesktopApp } from "../composables/useDesktopApp";
 
 defineProps<{ app: DesktopApp }>();
 const open = ref(false);
-const root = ref<HTMLElement | null>(null);
 const trigger = ref<HTMLButtonElement | null>(null);
+const panel = ref<HTMLElement | null>(null);
+const panelStyle = ref<Record<string, string>>({});
+
+async function positionPanel() {
+  const rect = trigger.value?.getBoundingClientRect();
+  if (!rect) return;
+  await nextTick();
+  const width = Math.max(260, Math.min(320, window.innerWidth - 16));
+  const height = panel.value?.offsetHeight || 120;
+  const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
+  const above = rect.top - height - 8;
+  const below = rect.bottom + 8;
+  const top =
+    above >= 8
+      ? above
+      : Math.max(8, Math.min(below, window.innerHeight - height - 8));
+  panelStyle.value = {
+    left: `${left}px`,
+    top: `${top}px`,
+    width: `${width}px`,
+  };
+}
 
 async function close(returnFocus = false) {
   if (!open.value) return;
@@ -17,8 +38,18 @@ async function close(returnFocus = false) {
   }
 }
 
-function toggle() {
-  open.value = !open.value;
+async function toggle() {
+  if (open.value) {
+    await close(true);
+    return;
+  }
+  open.value = true;
+  await positionPanel();
+  panel.value
+    ?.querySelector<HTMLButtonElement>(
+      ".saved-account-main:not(:disabled), .account-popover-actions button:not(:disabled)",
+    )
+    ?.focus();
 }
 
 async function runAccountAction(action: () => Promise<unknown> | unknown) {
@@ -36,9 +67,9 @@ function removeAccount(action: () => void) {
 function handleDocumentPointerDown(event: PointerEvent) {
   if (
     open.value &&
-    root.value &&
     event.target instanceof Node &&
-    !root.value.contains(event.target)
+    !trigger.value?.contains(event.target) &&
+    !panel.value?.contains(event.target)
   ) {
     void close();
   }
@@ -51,20 +82,36 @@ function handleDocumentKeyDown(event: KeyboardEvent) {
   }
 }
 
+function handleViewportChange() {
+  if (open.value) void positionPanel();
+}
+
 onMounted(() => {
   document.addEventListener("pointerdown", handleDocumentPointerDown);
   document.addEventListener("keydown", handleDocumentKeyDown);
+  window.addEventListener("resize", handleViewportChange);
+  window.addEventListener("scroll", handleViewportChange, true);
 });
 
 onBeforeUnmount(() => {
   document.removeEventListener("pointerdown", handleDocumentPointerDown);
   document.removeEventListener("keydown", handleDocumentKeyDown);
+  window.removeEventListener("resize", handleViewportChange);
+  window.removeEventListener("scroll", handleViewportChange, true);
 });
 </script>
 
 <template>
-  <div ref="root" class="account-menu">
-    <section v-if="open" class="account-popover" aria-label="账号菜单">
+  <div class="account-menu">
+    <Teleport to="body">
+      <section
+        v-if="open"
+        ref="panel"
+        class="account-popover"
+        role="dialog"
+        aria-label="账号菜单"
+        :style="panelStyle"
+      >
       <div v-if="app.accounts.length === 0" class="account-empty">还没有已保存账号</div>
       <div
         v-for="account in app.accounts"
@@ -99,7 +146,8 @@ onBeforeUnmount(() => {
           <LogOut :size="15" />退出当前账号
         </button>
       </div>
-    </section>
+      </section>
+    </Teleport>
 
     <button
       ref="trigger"

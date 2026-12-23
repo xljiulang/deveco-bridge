@@ -15,6 +15,7 @@
   --accent-strong: #7ac8ff;
   --accent-soft: rgba(92, 184, 255, 0.12);
   --accent-line: rgba(92, 184, 255, 0.34);
+  --accent-text: #a8dbff;
   --success: #42d3a5;
   --success-soft: rgba(66, 211, 165, 0.12);
   --warning: #f4b860;
@@ -27,6 +28,62 @@
 }
 
 * { box-sizing: border-box; }
+
+.app-context-menu {
+  position: fixed;
+  z-index: 1200;
+  display: grid;
+  min-width: 176px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel-raised);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.38);
+  backdrop-filter: blur(18px);
+}
+
+.app-context-menu button {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+}
+
+.app-context-menu-icon {
+  display: block;
+  width: 16px;
+  height: 16px;
+}
+
+.app-context-menu button:hover:not(:disabled),
+.app-context-menu button:focus-visible {
+  outline: none;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.app-context-menu button:disabled {
+  color: var(--muted);
+  opacity: 0.48;
+}
+
+.app-context-menu button[data-action="cut"],
+.app-context-menu button[data-action="paste"] {
+  margin-top: 4px;
+  border-top: 1px solid var(--line-soft);
+  border-radius: 0 0 8px 8px;
+  padding-top: 10px;
+}
+
 html, body, #app { height: 100%; margin: 0; }
 body { background: var(--bg); color: var(--text); text-rendering: optimizeLegibility; }
 button, input, select { font: inherit; }
@@ -76,7 +133,7 @@ code {
 .nav-status { width: 7px; height: 7px; margin-left: auto; border-radius: 999px; background: #425160; }
 .nav-status.live { background: var(--success); box-shadow: 0 0 12px rgba(66,211,165,.6); }
 
-.account-menu { position: relative; margin-top: auto; }
+.account-menu { margin-top: auto; }
 .account-trigger {
   width: 100%; min-height: 57px; justify-content: flex-start; padding: 9px;
   border-color: var(--line); background: #111923;
@@ -94,9 +151,9 @@ code {
 .account-trigger > svg { margin-left: auto; color: var(--muted); transition: transform 140ms ease; }
 .account-trigger > svg.rotated { transform: rotate(180deg); }
 .account-popover {
-  display: grid; position: absolute; right: 0; bottom: calc(100% + 9px); left: 0; z-index: 20;
-  width: 100%; gap: 4px; padding: 8px; border: 1px solid var(--line); border-radius: 12px;
-  background: #101720; box-shadow: var(--shadow); cursor: default;
+  display: grid; position: fixed; z-index: 95; max-height: calc(100vh - 16px);
+  gap: 4px; padding: 8px; overflow-y: auto; border: 1px solid var(--line);
+  border-radius: 12px; background: #101720; box-shadow: var(--shadow); cursor: default;
 }
 .account-empty { padding: 12px 8px; color: var(--muted); font-size: 12px; }
 .saved-account-row { display: flex; align-items: center; gap: 3px; padding: 3px; border-radius: 9px; }
@@ -207,8 +264,10 @@ input, select {
 .select-trigger { width: 100%; min-height: 34px; justify-content: space-between; border: 0; background: transparent; color: var(--text); font-size: 12px; font-weight: 650; }
 .filter-control .select-trigger { width: auto; padding: 0; }
 .select-trigger.open > svg { transform: rotate(180deg); }
-.select-panel { position: fixed; z-index: 100; display: grid; min-width: 120px; gap: 2px; padding: 5px; border: 1px solid var(--line); border-radius: 10px; background: #101720; box-shadow: var(--shadow); }
-.select-option { width: 100%; min-height: 32px; justify-content: space-between; border: 0; background: transparent; color: var(--muted-strong); font-size: 12px; font-weight: 600; text-align: left; }
+.select-panel { position: fixed; z-index: 100; display: grid; max-height: min(320px, calc(100vh - 24px)); overflow-y: auto; gap: 2px; padding: 5px; border: 1px solid var(--line); border-radius: 10px; background: #101720; box-shadow: var(--shadow); }
+.select-option { width: 100%; min-height: 32px; justify-content: space-between; gap: 10px; border: 0; border-radius: 7px; background: transparent; color: var(--muted-strong); font-size: 12px; font-weight: 600; text-align: left; }
+.select-option > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.select-option > svg { flex: 0 0 auto; color: var(--accent); }
 .select-option.highlighted, .select-option:hover:not(:disabled) { background: var(--accent-soft); color: var(--text); }
 .select-option[aria-selected="true"] { color: var(--accent); }
 .table-card { padding: 0; overflow-x: auto; }

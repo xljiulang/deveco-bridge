@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { CheckCircle2, Power, Save, ScrollText, Server } from "@lucide/vue";
+import SelectMenu from "./SelectMenu.vue";
 import type { DesktopApp } from "../composables/useDesktopApp";
 
 defineProps<{ app: DesktopApp }>();
@@ -40,10 +41,11 @@ defineProps<{ app: DesktopApp }>();
         </div>
         <label class="settings-field narrow">
           <span>记录策略</span>
-          <select v-model="app.settingsDraft.httpLogFilter">
-            <option value="abnormal">仅异常</option>
-            <option value="all">所有请求</option>
-          </select>
+          <SelectMenu
+            v-model="app.settingsDraft.httpLogFilter"
+            :options="app.httpLogOptions"
+            aria-label="HTTP 日志记录策略"
+          />
           <small>错误、断流和客户端中断在两种策略下都会保留。</small>
         </label>
       </article>

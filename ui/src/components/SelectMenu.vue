@@ -44,10 +44,19 @@ function firstEnabled(from: number, direction: 1 | -1): number {
 function positionPanel() {
   const rect = trigger.value?.getBoundingClientRect();
   if (!rect) return;
+  const estimatedHeight = Math.min(
+    props.options.length * 36 + 10,
+    Math.min(320, window.innerHeight - 24),
+  );
+  const openAbove =
+    rect.bottom + 6 + estimatedHeight > window.innerHeight - 8 &&
+    rect.top - 6 > estimatedHeight;
   panelStyle.value = {
-    left: `${Math.max(8, Math.min(rect.left, window.innerWidth - 160))}px`,
-    top: `${Math.min(rect.bottom + 6, Math.max(8, window.innerHeight - 160))}px`,
-    minWidth: `${rect.width}px`,
+    left: `${Math.max(8, Math.min(rect.left, window.innerWidth - rect.width - 8))}px`,
+    top: openAbove
+      ? `${Math.max(8, rect.top - estimatedHeight - 6)}px`
+      : `${rect.bottom + 6}px`,
+    width: `${rect.width}px`,
   };
 }
 
@@ -58,6 +67,10 @@ async function show() {
     selectedIndex.value >= 0 ? selectedIndex.value : firstEnabled(0, 1);
   positionPanel();
   await nextTick();
+  const selected = panel.value?.querySelector<HTMLElement>('[aria-selected="true"]');
+  if (selected?.scrollIntoView) {
+    selected.scrollIntoView({ block: "nearest" });
+  }
 }
 
 function close() {
@@ -73,17 +86,33 @@ function choose(index: number) {
   trigger.value?.focus();
 }
 
+function move(direction: 1 | -1) {
+  if (!open.value) {
+    void show();
+    return;
+  }
+  highlighted.value = firstEnabled(highlighted.value + direction, direction);
+}
+
 function onKeydown(event: KeyboardEvent) {
   switch (event.key) {
     case "ArrowDown":
       event.preventDefault();
-      if (!open.value) void show();
-      else highlighted.value = firstEnabled(highlighted.value + 1, 1);
+      move(1);
       break;
     case "ArrowUp":
       event.preventDefault();
-      if (!open.value) void show();
-      else highlighted.value = firstEnabled(highlighted.value - 1, -1);
+      move(-1);
+      break;
+    case "Home":
+      if (!open.value) return;
+      event.preventDefault();
+      highlighted.value = firstEnabled(0, 1);
+      break;
+    case "End":
+      if (!open.value) return;
+      event.preventDefault();
+      highlighted.value = firstEnabled(props.options.length - 1, -1);
       break;
     case "Enter":
     case " ":
@@ -109,10 +138,18 @@ function onDocumentPointer(event: PointerEvent) {
   }
 }
 
+function onViewportChange() {
+  if (open.value) positionPanel();
+}
+
 document.addEventListener("pointerdown", onDocumentPointer);
+window.addEventListener("resize", onViewportChange);
+window.addEventListener("scroll", onViewportChange, true);
 
 onBeforeUnmount(() => {
   document.removeEventListener("pointerdown", onDocumentPointer);
+  window.removeEventListener("resize", onViewportChange);
+  window.removeEventListener("scroll", onViewportChange, true);
 });
 </script>
 
@@ -132,7 +169,7 @@ onBeforeUnmount(() => {
       @keydown="onKeydown"
     >
       <span>{{ selectedLabel }}</span>
-      <ChevronDown :size="15" />
+      <ChevronDown :size="15" aria-hidden="true" />
     </button>
     <Teleport to="body">
       <div
@@ -157,7 +194,7 @@ onBeforeUnmount(() => {
           @click="choose(index)"
         >
           <span>{{ option.label }}</span>
-          <Check v-if="option.value === modelValue" :size="15" />
+          <Check v-if="option.value === modelValue" :size="15" aria-hidden="true" />
         </button>
       </div>
     </Teleport>

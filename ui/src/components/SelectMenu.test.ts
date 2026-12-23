@@ -1,5 +1,5 @@
 import { mount } from "@vue/test-utils";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import SelectMenu from "./SelectMenu.vue";
 
 const options = [
@@ -41,5 +41,64 @@ describe("SelectMenu", () => {
     await trigger.trigger("keydown", { key: "Escape" });
     expect(document.body.querySelector(".select-panel")).toBeNull();
     wrapper.unmount();
+  });
+
+  it("supports Home, End and skips disabled options", async () => {
+    const wrapper = mount(SelectMenu, {
+      attachTo: document.body,
+      props: {
+        modelValue: "all",
+        options: [
+          options[0],
+          { value: "disabled", label: "不可用", disabled: true },
+          options[1],
+        ],
+        ariaLabel: "日志级别",
+      },
+    });
+    const trigger = wrapper.get(".select-trigger");
+    await trigger.trigger("click");
+    const highlighted = () =>
+      document.body.querySelector(".select-option.highlighted")?.textContent;
+
+    await trigger.trigger("keydown", { key: "End" });
+    expect(highlighted()).toContain("Info");
+    await trigger.trigger("keydown", { key: "Home" });
+    expect(highlighted()).toContain("全部");
+    await trigger.trigger("keydown", { key: "ArrowDown" });
+    expect(highlighted()).toContain("Info");
+    await trigger.trigger("keydown", { key: "Enter" });
+    expect(wrapper.emitted("update:modelValue")?.[0]).toEqual(["info"]);
+    wrapper.unmount();
+  });
+
+  it("flips above the trigger and repositions on viewport changes", async () => {
+    vi.stubGlobal("innerHeight", 200);
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+      x: 40,
+      y: 150,
+      width: 120,
+      height: 34,
+      top: 150,
+      right: 160,
+      bottom: 184,
+      left: 40,
+      toJSON: () => ({}),
+    });
+    const wrapper = mount(SelectMenu, {
+      attachTo: document.body,
+      props: { modelValue: "all", options, ariaLabel: "日志级别" },
+    });
+    await wrapper.get(".select-trigger").trigger("click");
+    const panel = document.body.querySelector<HTMLElement>(".select-panel");
+    expect(panel).not.toBeNull();
+    expect(parseFloat(panel!.style.top)).toBeLessThan(150);
+    expect(panel!.style.width).toBe("120px");
+
+    window.dispatchEvent(new Event("resize"));
+    expect(document.body.querySelector(".select-panel")).not.toBeNull();
+    wrapper.unmount();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 });

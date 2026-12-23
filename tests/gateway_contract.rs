@@ -6,6 +6,7 @@ use deveco_bridge::logging::Logger;
 use deveco_bridge::settings::HttpLogFilter;
 use serde_json::{json, Value};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use wiremock::matchers::{body_partial_json, header, header_exists, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -647,5 +648,245 @@ async fn trace_all_policy_records_redacted_gateway_exchange() {
     assert!(!text.contains("client-secret"));
     assert!(!text.contains("cookie-secret"));
     assert!(text.contains("OK"));
+    gateway.stop().await;
+}
+
+#[tokio::test]
+async fn streaming_chat_retries_502_then_succeeds() {
+    let (upstream, gateway, base) = start_gateway().await;
+    Mock::given(method("POST"))
+        .and(path("/sse/codeGenie/maas/v2/chat/completions"))
+        .respond_with(ResponseTemplate::new(502).set_body_json(json!({
+            "errorMsg": "temporary gateway failure"
+        })))
+        .up_to_n_times(1)
+        .mount(&upstream)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/sse/codeGenie/maas/v2/chat/completions"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_raw(sse_text().into_bytes(), "text/event-stream"),
+        )
+        .mount(&upstream)
+        .await;
+
+    let response = reqwest::Client::new()
+        .post(format!("{base}/chat/completions"))
+        .json(&json!({
+            "model": "DeepSeek-V4.1-Flash-1017",
+            "stream": true,
+            "messages": [{"role":"user","content":"Say OK"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let body = response.text().await.unwrap();
+    assert!(body.contains("\"content\":\"OK\""));
+    assert_eq!(chat_post_count(&upstream).await, 2);
+    gateway.stop().await;
+}
+
+#[tokio::test]
+async fn non_stream_chat_retries_503_then_aggregates_sse() {
+    let (upstream, gateway, base) = start_gateway().await;
+    Mock::given(method("POST"))
+        .and(path("/sse/codeGenie/maas/v2/chat/completions"))
+        .respond_with(ResponseTemplate::new(503).set_body_json(json!({
+            "errorMsg": "temporarily unavailable"
+        })))
+        .up_to_n_times(1)
+        .mount(&upstream)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/sse/codeGenie/maas/v2/chat/completions"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_raw(sse_text().into_bytes(), "text/event-stream"),
+        )
+        .mount(&upstream)
+        .await;
+
+    let response = reqwest::Client::new()
+        .post(format!("{base}/chat/completions"))
+        .json(&json!({
+            "model": "DeepSeek-V4.1-Flash-1017",
+            "stream": false,
+            "messages": [{"role":"user","content":"Say OK"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    let status = response.status();
+    let text = response.text().await.unwrap();
+    assert_eq!(status, 200, "gateway body: {text}");
+    let body: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(body["choices"][0]["message"]["content"], "OK");
+    assert_eq!(chat_post_count(&upstream).await, 2);
+    gateway.stop().await;
+}
+
+#[tokio::test]
+async fn chat_stops_after_three_retryable_statuses_and_preserves_error_contract() {
+    let (upstream, gateway, base) = start_gateway().await;
+    Mock::given(method("POST"))
+        .and(path("/sse/codeGenie/maas/v2/chat/completions"))
+        .respond_with(
+            ResponseTemplate::new(502)
+                .insert_header("retry-after", "7")
+                .set_body_json(json!({"errorMsg": "still failing"})),
+        )
+        .mount(&upstream)
+        .await;
+
+    let response = reqwest::Client::new()
+        .post(format!("{base}/chat/completions"))
+        .json(&json!({
+            "model": "DeepSeek-V4.1-Flash-1017",
+            "stream": true,
+            "messages": [{"role":"user","content":"Say OK"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 502);
+    assert_eq!(
+        response
+            .headers()
+            .get("retry-after")
+            .and_then(|value| value.to_str().ok()),
+        Some("7")
+    );
+    let request_id = response
+        .headers()
+        .get("x-request-id")
+        .and_then(|value| value.to_str().ok())
+        .unwrap()
+        .to_string();
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["request_id"], request_id);
+    assert_eq!(body["error"]["retryable"], true);
+    assert_eq!(chat_post_count(&upstream).await, 3);
+    gateway.stop().await;
+}
+
+#[tokio::test]
+async fn chat_does_not_retry_non_retryable_statuses() {
+    for status in [400u16, 404, 429] {
+        let (upstream, gateway, base) = start_gateway().await;
+        Mock::given(method("POST"))
+            .and(path("/sse/codeGenie/maas/v2/chat/completions"))
+            .respond_with(ResponseTemplate::new(status as u16).set_body_json(json!({
+                "errorMsg": "not retryable"
+            })))
+            .mount(&upstream)
+            .await;
+
+        let response = reqwest::Client::new()
+            .post(format!("{base}/chat/completions"))
+            .json(&json!({
+                "model": "DeepSeek-V4.1-Flash-1017",
+                "stream": true,
+                "messages": [{"role":"user","content":"Say OK"}]
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status().as_u16(), status);
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(body["error"]["retryable"], status == 429);
+        assert!(body["request_id"].is_string());
+        assert_eq!(chat_post_count(&upstream).await, 1);
+        gateway.stop().await;
+    }
+}
+
+async fn chat_post_count(upstream: &MockServer) -> usize {
+    upstream
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|request| {
+            request.url.path() == "/sse/codeGenie/maas/v2/chat/completions"
+        })
+        .count()
+}
+
+#[tokio::test]
+async fn chat_retries_transport_failure_before_sse_bytes() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let attempts_for_task = Arc::clone(&attempts);
+    let upstream_task = tokio::spawn(async move {
+        for attempt in 1..=2 {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buffer = vec![0u8; 8192];
+            let _ = stream.read(&mut buffer).await;
+            if attempt == 1 {
+                drop(stream);
+            } else {
+                let body = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"recovered\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(response.as_bytes()).await.unwrap();
+            }
+            attempts_for_task.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+
+    let temp = tempfile::tempdir().unwrap();
+    let accounts = Arc::new(AccountManager::with_store(AccountStore::new(
+        temp.path().join("accounts.bin"),
+    )));
+    accounts
+        .complete_login(LoginResult {
+            user_id: "u-1".to_string(),
+            user_name: "alice".to_string(),
+            access_token: "upstream-access".to_string(),
+            refresh_token: "upstream-refresh".to_string(),
+            jwt_token: "header.payload.signature".to_string(),
+            expires_at: i64::MAX,
+            is_real_name: true,
+        })
+        .unwrap();
+    let gateway = GatewayHandle::start(
+        accounts,
+        DevEcoClient::with_base_url(format!("http://127.0.0.1:{port}")),
+        ModelCatalog::fallback(),
+        GatewayConfig {
+            port: 0,
+            ..GatewayConfig::default()
+        },
+        Arc::new(Logger::new(20)),
+    )
+    .await
+    .unwrap();
+
+    let response = reqwest::Client::new()
+        .post(format!(
+            "http://127.0.0.1:{}/v1/chat/completions",
+            gateway.port()
+        ))
+        .json(&json!({
+            "model": "DeepSeek-V4.1-Flash-1017",
+            "stream": true,
+            "messages": [{"role":"user","content":"Say OK"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let text = response.text().await.unwrap();
+    assert!(text.contains("recovered"));
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    upstream_task.await.unwrap();
     gateway.stop().await;
 }

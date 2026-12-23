@@ -4,6 +4,9 @@ use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::json;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+const REQUEST_ID_HEADER: &str = "x-request-id";
 
 #[derive(Debug)]
 pub enum GatewayError {
@@ -14,6 +17,25 @@ pub enum GatewayError {
     ModelNotFound(String),
     InvalidUpstream(String),
     Internal(String),
+    RetryAfter {
+        source: Box<GatewayError>,
+        retry_after: String,
+    },
+}
+
+impl GatewayError {
+    pub(super) fn with_retry_after(
+        self,
+        retry_after: Option<&HeaderValue>,
+    ) -> Self {
+        let Some(retry_after) = retry_after.and_then(|value| value.to_str().ok()) else {
+            return self;
+        };
+        Self::RetryAfter {
+            source: Box::new(self),
+            retry_after: retry_after.to_string(),
+        }
+    }
 }
 
 impl From<DevEcoApiError> for GatewayError {
@@ -30,6 +52,19 @@ impl From<AccountError> for GatewayError {
 
 impl IntoResponse for GatewayError {
     fn into_response(self) -> Response {
+        if let Self::RetryAfter {
+            source,
+            retry_after,
+        } = self
+        {
+            let mut response = source.into_response();
+            if let Ok(value) = HeaderValue::from_str(&retry_after) {
+                response
+                    .headers_mut()
+                    .insert(header::RETRY_AFTER, value);
+            }
+            return response;
+        }
         let (status, code, message, error_type) = match self {
             Self::Api(DevEcoApiError::InvalidToken) => (
                 StatusCode::UNAUTHORIZED,
@@ -106,7 +141,10 @@ impl IntoResponse for GatewayError {
                 message,
                 "server_error",
             ),
+            Self::RetryAfter { .. } => unreachable!("handled above"),
         };
+        let retryable = is_retryable(code, status);
+        let request_id = new_request_id();
         let mut response = (
             status,
             Json(json!({
@@ -114,14 +152,43 @@ impl IntoResponse for GatewayError {
                     "message": message,
                     "type": error_type,
                     "param": null,
-                    "code": code
-                }
+                    "code": code,
+                    "retryable": retryable
+                },
+                "request_id": request_id
             })),
         )
             .into_response();
         response
             .headers_mut()
             .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        if let Ok(value) = HeaderValue::from_str(&request_id) {
+            response.headers_mut().insert(REQUEST_ID_HEADER, value);
+        }
         response
+    }
+}
+
+fn new_request_id() -> String {
+    format!(
+        "req_{:x}_{:x}",
+        chrono::Utc::now().timestamp_millis(),
+        next_request_sequence()
+    )
+}
+
+fn next_request_sequence() -> u64 {
+    static SEQUENCE: AtomicU64 = AtomicU64::new(1);
+    SEQUENCE.fetch_add(1, Ordering::Relaxed)
+}
+
+fn is_retryable(code: &str, status: StatusCode) -> bool {
+    match code {
+        "authentication_required" | "origin_not_allowed" | "model_not_found"
+        | "invalid_request" | "invalid_json" | "invalid_body" | "missing_model"
+        | "invalid_request_error" => false,
+        "rate_limit_exceeded" => true,
+        _ if status.is_server_error() => true,
+        _ => false,
     }
 }

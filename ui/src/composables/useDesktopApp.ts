@@ -108,6 +108,10 @@ export function useDesktopApp() {
     { value: "warn", label: "Warn" },
     { value: "error", label: "Error" },
   ];
+  const httpLogOptions: Array<{ value: "abnormal" | "all"; label: string }> = [
+    { value: "abnormal", label: "仅异常" },
+    { value: "all", label: "所有请求" },
+  ];
   const filteredLogs = computed(() => {
     const filtered =
       logFilter.value === "all"
@@ -384,6 +388,7 @@ export function useDesktopApp() {
     quotaBucket,
     statusLabel,
     logLevelOptions,
+    httpLogOptions,
     login,
     switchAccount,
     signOut,
