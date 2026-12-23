@@ -10,8 +10,10 @@ import {
 import SelectMenu from "./SelectMenu.vue";
 import type { DesktopApp } from "../composables/useDesktopApp";
 import { formatBytes, formatLocalTimestamp } from "../format";
+import { injectAppContext } from "../stores/appContext";
 
-defineProps<{ app: DesktopApp }>();
+const props = defineProps<{ app?: DesktopApp }>();
+const app = injectAppContext(props.app);
 </script>
 
 <template>

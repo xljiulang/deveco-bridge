@@ -11,8 +11,10 @@ import {
 import { nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import type { DesktopApp } from "../composables/useDesktopApp";
 import { useFloatingPanel } from "../composables/useFloatingPanel";
+import { injectAppContext } from "../stores/appContext";
 
-const props = defineProps<{ app: DesktopApp }>();
+const props = defineProps<{ app?: DesktopApp }>();
+const app = injectAppContext(props.app);
 const open = ref(false);
 const trigger = ref<HTMLButtonElement | null>(null);
 const panel = ref<HTMLElement | null>(null);
@@ -58,8 +60,8 @@ async function runAccountAction(action: () => Promise<unknown> | unknown) {
 }
 
 async function switchSavedAccount(userName: string) {
-  if (props.app.busy || props.app.accountBusy !== null) return;
-  await props.app.switchAccount(userName);
+  if (app.busy || app.accountBusy !== null) return;
+  await app.switchAccount(userName);
   await nextTick();
   open.value = false;
   trigger.value?.focus();

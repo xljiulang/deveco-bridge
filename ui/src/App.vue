@@ -8,8 +8,10 @@ import SettingsView from "./components/SettingsView.vue";
 import LogsView from "./components/LogsView.vue";
 import AboutView from "./components/AboutView.vue";
 import { useDesktopApp } from "./composables/useDesktopApp";
+import { provideAppContext } from "./stores/appContext";
 
 const app = useDesktopApp();
+provideAppContext(app);
 </script>
 
 <template>
@@ -19,7 +21,7 @@ const app = useDesktopApp();
     :inert="Boolean(app.pendingRemoval)"
     :aria-hidden="app.pendingRemoval ? 'true' : undefined"
   >
-    <AppSidebar :app="app" />
+    <AppSidebar />
     <main class="content">
       <div v-if="app.error" class="banner error" role="alert">
         <AlertTriangle :size="18" />
@@ -36,10 +38,10 @@ const app = useDesktopApp();
         </button>
       </div>
 
-      <ConnectView v-if="app.tab === 'connect'" :app="app" />
-      <SettingsView v-else-if="app.tab === 'settings'" :app="app" />
-      <LogsView v-else-if="app.tab === 'logs'" :app="app" />
-      <AboutView v-else :app="app" />
+      <ConnectView v-if="app.tab === 'connect'" />
+      <SettingsView v-else-if="app.tab === 'settings'" />
+      <LogsView v-else-if="app.tab === 'logs'" />
+      <AboutView v-else />
     </main>
   </div>
 

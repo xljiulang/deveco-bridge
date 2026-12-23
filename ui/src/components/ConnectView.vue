@@ -19,9 +19,11 @@ import {
   quotaPeriodLabel,
   usagePercent,
 } from "../format";
+import { injectAppContext } from "../stores/appContext";
 
-const props = defineProps<{ app: DesktopApp }>();
-const percent = computed(() => usagePercent(props.app.quotaBucket));
+const props = defineProps<{ app?: DesktopApp }>();
+const app = injectAppContext(props.app);
+const percent = computed(() => usagePercent(app.quotaBucket));
 </script>
 
 <template>

@@ -3,8 +3,10 @@ import { Cable, Info, ScrollText, Settings as SettingsIcon } from "@lucide/vue";
 import appIcon from "../assets/app-icon.png";
 import type { DesktopApp } from "../composables/useDesktopApp";
 import SidebarAccountMenu from "./SidebarAccountMenu.vue";
+import { injectAppContext } from "../stores/appContext";
 
-defineProps<{ app: DesktopApp }>();
+const props = defineProps<{ app?: DesktopApp }>();
+const app = injectAppContext(props.app);
 </script>
 
 <template>
@@ -49,6 +51,6 @@ defineProps<{ app: DesktopApp }>();
       </button>
     </nav>
 
-    <SidebarAccountMenu :app="app" />
+    <SidebarAccountMenu />
   </aside>
 </template>

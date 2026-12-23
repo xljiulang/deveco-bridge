@@ -4,10 +4,12 @@ import { computed } from "vue";
 import SelectMenu from "./SelectMenu.vue";
 import { validatePort } from "../format";
 import type { DesktopApp } from "../composables/useDesktopApp";
+import { injectAppContext } from "../stores/appContext";
 
-const props = defineProps<{ app: DesktopApp }>();
+const props = defineProps<{ app?: DesktopApp }>();
+const app = injectAppContext(props.app);
 const portError = computed(() =>
-  validatePort(Number(props.app.settingsDraft.localPort)),
+  validatePort(Number(app.settingsDraft.localPort)),
 );
 </script>
 
