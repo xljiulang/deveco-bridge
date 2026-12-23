@@ -118,12 +118,30 @@ const UI_FIELDS: (keyof UiStore)[] = [
   "tab", "openConnect", "openSettings", "openLogs", "openAbout", "reportError",
 ];
 
-export function provideDomainStores(app: DesktopApp) {
-  provide(DOMAIN_KEYS.session, sliceStore<SessionStore>(app, SESSION_FIELDS));
-  provide(DOMAIN_KEYS.account, sliceStore<AccountStore>(app, ACCOUNT_FIELDS));
-  provide(DOMAIN_KEYS.logs, sliceStore<LogsStore>(app, LOGS_FIELDS));
-  provide(DOMAIN_KEYS.quota, sliceStore<QuotaStore>(app, QUOTA_FIELDS));
-  provide(DOMAIN_KEYS.ui, sliceStore<UiStore>(app, UI_FIELDS));
+export interface AppStores {
+  session: SessionStore;
+  account: AccountStore;
+  logs: LogsStore;
+  quota: QuotaStore;
+  ui: UiStore;
+}
+
+export function createDomainStores(app: DesktopApp): AppStores {
+  return {
+    session: sliceStore<SessionStore>(app, SESSION_FIELDS),
+    account: sliceStore<AccountStore>(app, ACCOUNT_FIELDS),
+    logs: sliceStore<LogsStore>(app, LOGS_FIELDS),
+    quota: sliceStore<QuotaStore>(app, QUOTA_FIELDS),
+    ui: sliceStore<UiStore>(app, UI_FIELDS),
+  };
+}
+
+export function provideDomainStores(stores: AppStores) {
+  provide(DOMAIN_KEYS.session, stores.session);
+  provide(DOMAIN_KEYS.account, stores.account);
+  provide(DOMAIN_KEYS.logs, stores.logs);
+  provide(DOMAIN_KEYS.quota, stores.quota);
+  provide(DOMAIN_KEYS.ui, stores.ui);
 }
 
 function injectStore<T>(key: string): T {

@@ -8,10 +8,10 @@ import SettingsView from "./components/SettingsView.vue";
 import LogsView from "./components/LogsView.vue";
 import AboutView from "./components/AboutView.vue";
 import { useDesktopApp } from "./composables/useDesktopApp";
-import { provideDomainStores } from "./stores/domainStores";
+import { createDomainStores, provideDomainStores } from "./stores/domainStores";
 
 const app = useDesktopApp();
-provideDomainStores(app);
+provideDomainStores(createDomainStores(app));
 </script>
 
 <template>
