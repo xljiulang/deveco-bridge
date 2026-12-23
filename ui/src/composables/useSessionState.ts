@@ -4,7 +4,17 @@ import { formatError, settingsEqual } from "../format";
 import type { AppSnapshot, Settings } from "../types";
 import { useAppErrorState } from "./useAppErrorState";
 
-export function useSessionState() {
+interface SessionErrorState {
+  report: (message: string) => void;
+  clear: () => void;
+  setRefreshFailure: (message: string) => void;
+  applySnapshot: (message: string | null) => void;
+  clearAll: () => void;
+}
+
+export function useSessionState(
+  errors: SessionErrorState = useAppErrorState(),
+) {
   const snapshot = ref<AppSnapshot | null>(null);
   const settingsDraft = reactive<Settings>({
     localPort: 11234,
@@ -13,7 +23,6 @@ export function useSessionState() {
   });
   let settingsHydrated = false;
   let refreshGeneration = 0;
-  const errors = useAppErrorState();
 
   const accountConnected = computed(
     () => snapshot.value?.account.state === "connected",
@@ -85,11 +94,14 @@ export function useSessionState() {
   }
 
   async function dismissError() {
-    refreshGeneration += 1;
+    const generation = ++refreshGeneration;
     errors.clearAll();
     try {
-      applySnapshotState(await dismissErrorApi());
+      const next = await dismissErrorApi();
+      if (generation !== refreshGeneration) return;
+      applySnapshotState(next);
     } catch (cause) {
+      if (generation !== refreshGeneration) return;
       errors.report(formatError(cause));
     }
   }
@@ -106,7 +118,6 @@ export function useSessionState() {
     models,
     quotaBucket,
     statusLabel,
-    errors,
     applySettingsDraft,
     applySnapshotState,
     refresh,

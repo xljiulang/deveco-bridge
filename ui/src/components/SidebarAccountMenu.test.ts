@@ -1,34 +1,31 @@
-import { mountWithAppProps as mount } from "../test-utils";
 import { describe, expect, it, vi } from "vitest";
+import {
+  createTestSnapshot,
+  createTestStores,
+  mountWithStores,
+} from "../test-utils";
 import SidebarAccountMenu from "./SidebarAccountMenu.vue";
 
 describe("SidebarAccountMenu", () => {
   it("uses a non-interactive popup container and closes after account actions", async () => {
-    const signOut = vi.fn().mockResolvedValue(undefined);
-    const wrapper = mount(SidebarAccountMenu, {
+    const stores = createTestStores();
+    stores.session.snapshot = createTestSnapshot({
+      account: { state: "connected", displayName: "alice" },
+      accounts: [
+        {
+          userName: "alice",
+          displayName: "alice",
+          active: true,
+          lastLoginAt: 1,
+          expiresAt: 2,
+        },
+      ],
+    });
+    const signOut = vi
+      .spyOn(stores.account, "signOut")
+      .mockResolvedValue(undefined);
+    const wrapper = mountWithStores(SidebarAccountMenu, stores, {
       attachTo: document.body,
-      props: {
-        app: {
-          accounts: [
-            {
-              userName: "alice",
-              displayName: "alice",
-              active: true,
-              lastLoginAt: 1,
-              expiresAt: 2,
-            },
-          ],
-          accountConnected: true,
-          accountBusy: null,
-          busy: false,
-          snapshot: { account: { displayName: "alice" } },
-          statusLabel: "在线",
-          login: vi.fn(),
-          switchAccount: vi.fn(),
-          signOut,
-          requestRemoveAccount: vi.fn(),
-        } as never,
-      },
     });
 
     await wrapper.get(".account-trigger").trigger("click");
@@ -69,22 +66,13 @@ describe("SidebarAccountMenu", () => {
       toJSON: () => ({}),
     });
     vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(100);
-    const wrapper = mount(SidebarAccountMenu, {
+    const stores = createTestStores();
+    stores.session.snapshot = createTestSnapshot({
+      account: { state: "signedOut" },
+      gateway: { listening: false, port: 11234 },
+    });
+    const wrapper = mountWithStores(SidebarAccountMenu, stores, {
       attachTo: document.body,
-      props: {
-        app: {
-          accounts: [],
-          accountConnected: false,
-          accountBusy: null,
-          busy: false,
-          snapshot: null,
-          statusLabel: "未登录",
-          login: vi.fn(),
-          switchAccount: vi.fn(),
-          signOut: vi.fn(),
-          requestRemoveAccount: vi.fn(),
-        } as never,
-      },
     });
 
     await wrapper.get(".account-trigger").trigger("click");
@@ -105,30 +93,22 @@ describe("SidebarAccountMenu", () => {
   });
 
   it("shows a loading spinner for the account being switched", async () => {
-    const wrapper = mount(SidebarAccountMenu, {
+    const stores = createTestStores();
+    stores.session.snapshot = createTestSnapshot({
+      account: { state: "connected", displayName: "bob" },
+      accounts: [
+        {
+          userName: "alice",
+          displayName: "alice",
+          active: false,
+          lastLoginAt: 1,
+          expiresAt: 2,
+        },
+      ],
+    });
+    stores.account.accountBusy = "alice";
+    const wrapper = mountWithStores(SidebarAccountMenu, stores, {
       attachTo: document.body,
-      props: {
-        app: {
-          accounts: [
-            {
-              userName: "alice",
-              displayName: "alice",
-              active: false,
-              lastLoginAt: 1,
-              expiresAt: 2,
-            },
-          ],
-          accountConnected: true,
-          accountBusy: "alice",
-          busy: false,
-          snapshot: { account: { displayName: "bob" } },
-          statusLabel: "在线",
-          login: vi.fn(),
-          switchAccount: vi.fn(),
-          signOut: vi.fn(),
-          requestRemoveAccount: vi.fn(),
-        } as never,
-      },
     });
 
     await wrapper.get(".account-trigger").trigger("click");
@@ -137,22 +117,13 @@ describe("SidebarAccountMenu", () => {
   });
 
   it("shows the login prompt and expired status after clearing the account record", async () => {
-    const wrapper = mount(SidebarAccountMenu, {
+    const stores = createTestStores();
+    stores.session.snapshot = createTestSnapshot({
+      account: { state: "expired", displayName: null },
+      gateway: { listening: false, port: 11234 },
+    });
+    const wrapper = mountWithStores(SidebarAccountMenu, stores, {
       attachTo: document.body,
-      props: {
-        app: {
-          accounts: [],
-          accountConnected: false,
-          accountBusy: null,
-          busy: false,
-          snapshot: { account: { state: "expired", displayName: null } },
-          statusLabel: "登录已过期",
-          login: vi.fn(),
-          switchAccount: vi.fn(),
-          signOut: vi.fn(),
-          requestRemoveAccount: vi.fn(),
-        } as never,
-      },
     });
 
     expect(wrapper.get(".account-trigger-copy strong").text()).toBe("登录华为账号");
@@ -166,24 +137,17 @@ describe("SidebarAccountMenu", () => {
   });
 
   it("shows a cancel action while browser login is pending", async () => {
-    const cancelLogin = vi.fn().mockResolvedValue(undefined);
-    const wrapper = mount(SidebarAccountMenu, {
+    const stores = createTestStores();
+    stores.session.snapshot = createTestSnapshot({
+      account: { state: "signedOut" },
+      gateway: { listening: false, port: 11234 },
+      loginInProgress: true,
+    });
+    const cancelLogin = vi
+      .spyOn(stores.account, "cancelLogin")
+      .mockResolvedValue(undefined);
+    const wrapper = mountWithStores(SidebarAccountMenu, stores, {
       attachTo: document.body,
-      props: {
-        app: {
-          accounts: [],
-          accountConnected: false,
-          accountBusy: null,
-          busy: false,
-          snapshot: { loginInProgress: true, account: {} },
-          statusLabel: "等待浏览器授权",
-          login: vi.fn(),
-          cancelLogin,
-          switchAccount: vi.fn(),
-          signOut: vi.fn(),
-          requestRemoveAccount: vi.fn(),
-        } as never,
-      },
     });
 
     await wrapper.get(".account-trigger").trigger("click");
@@ -207,31 +171,22 @@ describe("SidebarAccountMenu", () => {
           resolveSwitch = resolve;
         }),
     );
-    const wrapper = mount(SidebarAccountMenu, {
+    const stores = createTestStores();
+    stores.session.snapshot = createTestSnapshot({
+      account: { state: "connected", displayName: "alice" },
+      accounts: [
+        {
+          userName: "bob",
+          displayName: "bob",
+          active: false,
+          lastLoginAt: 1,
+          expiresAt: 2,
+        },
+      ],
+    });
+    vi.spyOn(stores.account, "switchAccount").mockImplementation(switchAccount);
+    const wrapper = mountWithStores(SidebarAccountMenu, stores, {
       attachTo: document.body,
-      props: {
-        app: {
-          accounts: [
-            {
-              userName: "bob",
-              displayName: "bob",
-              active: false,
-              lastLoginAt: 1,
-              expiresAt: 2,
-            },
-          ],
-          accountConnected: true,
-          accountBusy: null,
-          busy: false,
-          snapshot: { account: { displayName: "alice" } },
-          statusLabel: "在线",
-          login: vi.fn(),
-          cancelLogin: vi.fn(),
-          switchAccount,
-          signOut: vi.fn(),
-          requestRemoveAccount: vi.fn(),
-        } as never,
-      },
     });
 
     await wrapper.get(".account-trigger").trigger("click");

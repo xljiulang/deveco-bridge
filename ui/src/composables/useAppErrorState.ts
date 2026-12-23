@@ -1,22 +1,33 @@
 import { ref } from "vue";
 
 type LoadSource = "logs" | "traces";
+type ErrorSource = "snapshot" | "refresh" | LoadSource;
 
 export function useAppErrorState() {
   const error = ref<string | null>(null);
-  const sourceErrors: Record<"snapshot" | "refresh" | LoadSource, string | null> = {
+  const sourceErrors: Record<ErrorSource, string | null> = {
     snapshot: null,
     refresh: null,
     logs: null,
     traces: null,
   };
 
+  function firstSourceError() {
+    return (
+      sourceErrors.snapshot ??
+      sourceErrors.refresh ??
+      sourceErrors.logs ??
+      sourceErrors.traces ??
+      null
+    );
+  }
+
   function report(message: string) {
     error.value = message;
   }
 
   function clear() {
-    error.value = null;
+    clearAll();
   }
 
   function setRefreshFailure(message: string) {
@@ -25,16 +36,17 @@ export function useAppErrorState() {
   }
 
   function applySnapshot(next: string | null) {
-    if (sourceErrors.refresh && error.value === sourceErrors.refresh) {
-      error.value = next;
-    }
+    const previousRefresh = sourceErrors.refresh;
+    const previousSnapshot = sourceErrors.snapshot;
     sourceErrors.refresh = null;
-    if (sourceErrors.snapshot && error.value === sourceErrors.snapshot) {
-      error.value = next;
+    sourceErrors.snapshot = next;
+    if (previousRefresh && error.value === previousRefresh) {
+      error.value = firstSourceError();
+    } else if (previousSnapshot && error.value === previousSnapshot) {
+      error.value = firstSourceError();
     } else if (next) {
       error.value = next;
     }
-    sourceErrors.snapshot = next;
   }
 
   function setLoadFailure(source: LoadSource, message: string) {
@@ -43,10 +55,11 @@ export function useAppErrorState() {
   }
 
   function clearLoadFailure(source: LoadSource) {
-    if (sourceErrors[source] && error.value === sourceErrors[source]) {
-      error.value = null;
-    }
+    const previous = sourceErrors[source];
     sourceErrors[source] = null;
+    if (previous && error.value === previous) {
+      error.value = firstSourceError();
+    }
   }
 
   function clearAll() {

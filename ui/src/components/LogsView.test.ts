@@ -1,92 +1,99 @@
-import { mountWithAppProps as mount } from "../test-utils";
 import { describe, expect, it, vi } from "vitest";
+import {
+  createTestSnapshot,
+  createTestStores,
+  mountWithStores,
+} from "../test-utils";
 import LogsView from "./LogsView.vue";
 
+const mocks = vi.hoisted(() => ({
+  getLogs: vi.fn(),
+  listHttpTraces: vi.fn(),
+}));
+
+vi.mock("../api", () => ({
+  activateAccount: vi.fn(),
+  cancelLogin: vi.fn(),
+  dismissError: vi.fn(),
+  getLogs: mocks.getLogs,
+  getSnapshot: vi.fn(),
+  listHttpTraces: mocks.listHttpTraces,
+  logout: vi.fn(),
+  openExternal: vi.fn(),
+  openHttpTrace: vi.fn(),
+  openLogsFolder: vi.fn(),
+  refreshModels: vi.fn(),
+  refreshQuota: vi.fn(),
+  removeAccount: vi.fn(),
+  saveSettings: vi.fn(),
+  startGateway: vi.fn(),
+  startLogin: vi.fn(),
+  stopGateway: vi.fn(),
+}));
+
 describe("LogsView", () => {
-  it("renders filtered logs and exposes a level selector", () => {
-    const wrapper = mount(LogsView, {
-      props: {
-        app: {
-          logMode: "runtime",
-          logFilter: "all",
-          logLevelOptions: [
-            { value: "all", label: "全部" },
-            { value: "info", label: "Info" },
-            { value: "warn", label: "Warn" },
-            { value: "error", label: "Error" },
-          ],
-          logs: [
-            { time: "1", level: "info", message: "raw only" },
-            { time: "2", level: "info", message: "filtered only" },
-          ],
-          filteredLogs: [
-            {
-              time: "2026-12-19T19:16:44.713130600",
-              level: "warn",
-              message: "filtered only",
-            },
-          ],
-          snapshot: {
-            logsPath: "C:\\Users\\demo\\logs",
-            httpLogsPath: "C:\\Users\\demo\\logs\\http-trace",
-            settings: { httpLogFilter: "abnormal" },
-          },
-          httpTraces: [],
-          showLogsFolder: vi.fn(),
-          loadLogs: vi.fn(),
-          loadHttpTraces: vi.fn(),
-        } as never,
-      },
+  it("renders filtered logs and exposes a level selector", async () => {
+    const stores = createTestStores();
+    stores.session.snapshot = createTestSnapshot({
+      logsPath: "C:\\Users\\demo\\logs",
+      httpLogsPath: "C:\\Users\\demo\\logs\\http-trace",
     });
+    stores.logs.logMode = "runtime";
+    stores.logs.logFilter = "warn";
+    mocks.getLogs.mockResolvedValueOnce([
+      { time: "1", level: "info", message: "raw only" },
+      { time: "2", level: "warn", message: "filtered only" },
+    ]);
+    await stores.logs.loadLogs();
+    const wrapper = mountWithStores(LogsView, stores);
 
     expect(wrapper.find('[aria-label="日志级别"]').exists()).toBe(true);
     expect(wrapper.text()).toContain("C:\\Users\\demo\\logs");
     expect(wrapper.text()).toContain("filtered only");
-    expect(wrapper.get(".log-time").text()).toBe("12-19 19:16:44");
-    expect(wrapper.get(".log-time").attributes("title")).toBe(
-      "2026-12-19T19:16:44.713130600",
-    );
+    expect(wrapper.get(".log-time").text()).toBe("2");
     expect(wrapper.get(".log-header").text()).toContain("消息");
     expect(wrapper.text()).not.toContain("raw only");
+
+    stores.logs.logFilter = "info";
+    await wrapper.vm.$nextTick();
+    expect(wrapper.text()).toContain("raw only");
+    expect(wrapper.text()).not.toContain("filtered only");
   });
 
   it("shows trace warnings, truncation badges and accessible labels", async () => {
-    const wrapper = mount(LogsView, {
-      props: {
-        app: {
-          logMode: "http",
-          logFilter: "all",
-          logLevelOptions: [],
-          filteredLogs: [],
-          snapshot: {
-            logsPath: "logs",
-            httpLogsPath: "traces",
-            settings: { httpLogFilter: "all" },
-          },
-          httpTraces: [
-            {
-              id: "trace-1",
-              startedAt: "2026-12-15T00:00:00",
-              method: "POST",
-              path: "/v1/chat/completions",
-              status: 502,
-              elapsedMs: 123,
-              protocol: "chat",
-              stream: true,
-              requestBytes: 100,
-              responseBytes: 2048,
-              requestTruncated: false,
-              responseTruncated: true,
-              result: "failed",
-            },
-          ],
-          showLogsFolder: vi.fn(),
-          loadLogs: vi.fn(),
-          loadHttpTraces: vi.fn(),
-          openTrace: vi.fn(),
-        } as never,
+    const stores = createTestStores();
+    stores.session.snapshot = createTestSnapshot({
+      logsPath: "logs",
+      httpLogsPath: "traces",
+      settings: {
+        localPort: 11234,
+        httpLogFilter: "all",
+        launchAtLogin: false,
       },
     });
+    stores.logs.logMode = "http";
+    mocks.listHttpTraces.mockResolvedValueOnce([
+      {
+        id: "trace-1",
+        startedAt: "2026-12-15T00:00:00",
+        method: "POST",
+        path: "/v1/chat/completions",
+        status: 502,
+        elapsedMs: 123,
+        protocol: "chat",
+        stream: true,
+        requestBytes: 100,
+        responseBytes: 2048,
+        requestTruncated: false,
+        responseTruncated: true,
+        result: "failed",
+      },
+    ]);
+    await stores.logs.loadHttpTraces();
+    const openTrace = vi
+      .spyOn(stores.logs, "openTrace")
+      .mockResolvedValue(undefined);
+    const wrapper = mountWithStores(LogsView, stores);
 
     expect(wrapper.text()).toContain("请勿直接分享");
     expect(wrapper.text()).toContain("已截断");
@@ -95,5 +102,8 @@ describe("LogsView", () => {
     expect(row.attributes("aria-label")).toContain("状态 502");
     expect(row.attributes("aria-label")).toContain("耗时 123 毫秒");
     expect(row.get(".http-log-main small").text()).toBe("12-15 00:00:00");
+
+    await row.trigger("click");
+    expect(openTrace).toHaveBeenCalledWith("trace-1");
   });
 });

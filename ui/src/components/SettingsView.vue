@@ -5,9 +5,9 @@ import SelectMenu from "./SelectMenu.vue";
 import { validatePort } from "../format";
 import { useSessionStore } from "../stores/domainStores";
 
-const app = useSessionStore();
+const session = useSessionStore();
 const portError = computed(() =>
-  validatePort(Number(app.settingsDraft.localPort)),
+  validatePort(Number(session.settingsDraft.localPort)),
 );
 </script>
 
@@ -16,14 +16,14 @@ const portError = computed(() =>
     <header class="page-head">
       <div><p class="eyebrow">SETTINGS</p><h1>设置</h1></div>
       <div class="head-actions">
-        <span v-if="app.settingsDirty" class="badge warn">未保存</span>
+        <span v-if="session.settingsDirty" class="badge warn">未保存</span>
         <button
-          :class="app.settingsDirty ? 'primary' : 'secondary'"
-          :disabled="app.busy || !app.settingsDirty || Boolean(portError)"
-          @click="app.save"
+          :class="session.settingsDirty ? 'primary' : 'secondary'"
+          :disabled="session.busy || !session.settingsDirty || Boolean(portError)"
+          @click="session.save"
         >
-          <Save v-if="app.settingsDirty" :size="15" /><CheckCircle2 v-else :size="15" />
-          {{ app.busy ? "保存中…" : app.settingsDirty ? "保存" : "已保存" }}
+          <Save v-if="session.settingsDirty" :size="15" /><CheckCircle2 v-else :size="15" />
+          {{ session.busy ? "保存中…" : session.settingsDirty ? "保存" : "已保存" }}
         </button>
       </div>
     </header>
@@ -38,7 +38,7 @@ const portError = computed(() =>
         <label class="settings-field">
           <span>监听端口</span>
           <input
-            v-model.number="app.settingsDraft.localPort"
+            v-model.number="session.settingsDraft.localPort"
             type="number"
             min="1"
             max="65535"
@@ -63,8 +63,8 @@ const portError = computed(() =>
         <div class="settings-field narrow">
           <span>记录策略</span>
           <SelectMenu
-            v-model="app.settingsDraft.httpLogFilter"
-            :options="app.httpLogOptions"
+            v-model="session.settingsDraft.httpLogFilter"
+            :options="session.httpLogOptions"
             aria-label="HTTP 日志记录策略"
           />
           <small>错误、断流和客户端中断在两种策略下都会保留。</small>
@@ -78,7 +78,7 @@ const portError = computed(() =>
           <p>控制应用是否随 Windows 登录自动启动。</p>
         </div>
         <label class="switch-row">
-          <input v-model="app.settingsDraft.launchAtLogin" type="checkbox" />
+          <input v-model="session.settingsDraft.launchAtLogin" type="checkbox" />
           <span><strong>登录 Windows 时自动启动</strong><small>自动启动后在托盘保持隐藏。</small></span>
         </label>
       </article>

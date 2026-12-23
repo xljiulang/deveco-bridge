@@ -1,28 +1,22 @@
-import { mountWithAppProps as mount } from "../test-utils";
 import { describe, expect, it } from "vitest";
+import {
+  createTestSnapshot,
+  createTestStores,
+  mountWithStores,
+} from "../test-utils";
 import SettingsView from "./SettingsView.vue";
 
 describe("SettingsView", () => {
   it("associates visible labels with number/checkbox and renders the custom select", () => {
-    const wrapper = mount(SettingsView, {
-      props: {
-        app: {
-          snapshot: { settings: {} },
-          settingsDraft: {
-            localPort: 11234,
-            httpLogFilter: "abnormal",
-            launchAtLogin: true,
-          },
-          settingsDirty: false,
-          httpLogOptions: [
-            { value: "abnormal", label: "仅异常" },
-            { value: "all", label: "所有请求" },
-          ],
-          busy: false,
-          save: () => undefined,
-        } as never,
+    const stores = createTestStores();
+    stores.session.snapshot = createTestSnapshot({
+      settings: {
+        localPort: 11234,
+        httpLogFilter: "abnormal",
+        launchAtLogin: true,
       },
     });
+    const wrapper = mountWithStores(SettingsView, stores);
 
     const number = wrapper.get('input[type="number"]').element as HTMLInputElement;
     const trigger = wrapper.get(".select-trigger");
@@ -36,22 +30,10 @@ describe("SettingsView", () => {
   });
 
   it("shows an inline error for an out-of-range gateway port", () => {
-    const wrapper = mount(SettingsView, {
-      props: {
-        app: {
-          snapshot: { settings: {} },
-          settingsDraft: {
-            localPort: 70000,
-            httpLogFilter: "abnormal",
-            launchAtLogin: false,
-          },
-          settingsDirty: true,
-          httpLogOptions: [],
-          busy: false,
-          save: () => undefined,
-        } as never,
-      },
-    });
+    const stores = createTestStores();
+    stores.session.snapshot = createTestSnapshot();
+    stores.session.settingsDraft.localPort = 70000;
+    const wrapper = mountWithStores(SettingsView, stores);
 
     const number = wrapper.get('input[type="number"]');
     const save = wrapper.get(".head-actions button");

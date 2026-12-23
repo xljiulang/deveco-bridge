@@ -10,9 +10,10 @@ import {
 } from "@lucide/vue";
 import { nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import { useFloatingPanel } from "../composables/useFloatingPanel";
-import { useAccountStore } from "../stores/domainStores";
+import { useAccountStore, useSessionStore } from "../stores/domainStores";
 
-const app = useAccountStore();
+const session = useSessionStore();
+const account = useAccountStore();
 const open = ref(false);
 const trigger = ref<HTMLButtonElement | null>(null);
 const panel = ref<HTMLElement | null>(null);
@@ -58,8 +59,8 @@ async function runAccountAction(action: () => Promise<unknown> | unknown) {
 }
 
 async function switchSavedAccount(userName: string) {
-  if (app.busy || app.accountBusy !== null) return;
-  await app.switchAccount(userName);
+  if (account.busy || account.accountBusy !== null) return;
+  await account.switchAccount(userName);
   await nextTick();
   open.value = false;
   trigger.value?.focus();
@@ -118,63 +119,63 @@ onBeforeUnmount(() => {
         aria-label="账号菜单"
         :style="panelStyle"
       >
-      <div v-if="app.accounts.length === 0" class="account-empty">还没有已保存账号</div>
+      <div v-if="session.accounts.length === 0" class="account-empty">还没有已保存账号</div>
       <div
-        v-for="account in app.accounts"
-        :key="account.userName"
+        v-for="savedAccount in session.accounts"
+        :key="savedAccount.userName"
         class="saved-account-row"
-        :class="{ active: account.active }"
+        :class="{ active: savedAccount.active }"
       >
         <button
           class="saved-account-main"
-          :disabled="app.busy || app.accountBusy !== null"
-          @click="switchSavedAccount(account.userName)"
+          :disabled="account.busy || account.accountBusy !== null"
+          @click="switchSavedAccount(savedAccount.userName)"
         >
           <span class="avatar small">
             <LoaderCircle
-              v-if="app.accountBusy === account.userName"
+              v-if="account.accountBusy === savedAccount.userName"
               class="spin"
               :size="16"
               aria-hidden="true"
             />
-            <template v-else>{{ account.displayName.slice(0, 1).toUpperCase() }}</template>
+            <template v-else>{{ savedAccount.displayName.slice(0, 1).toUpperCase() }}</template>
           </span>
           <span>
-            <strong>{{ account.displayName }}</strong>
-            <small>{{ account.active ? "当前账号" : "切换账号" }}</small>
+            <strong>{{ savedAccount.displayName }}</strong>
+            <small>{{ savedAccount.active ? "当前账号" : "切换账号" }}</small>
           </span>
         </button>
         <button
           class="icon-button"
-          :aria-label="`移除 ${account.displayName}`"
-          :disabled="app.busy || app.accountBusy !== null"
-          @click="removeAccount(() => app.requestRemoveAccount(account.userName))"
+          :aria-label="`移除 ${savedAccount.displayName}`"
+          :disabled="account.busy || account.accountBusy !== null"
+          @click="removeAccount(() => account.requestRemoveAccount(savedAccount.userName))"
         >
           <Trash2 :size="14" />
         </button>
       </div>
       <div class="account-popover-actions">
         <button
-          v-if="app.snapshot?.loginInProgress"
+          v-if="session.snapshot?.loginInProgress"
           class="secondary"
-          :disabled="app.busy"
-          @click="runAccountAction(app.cancelLogin)"
+          :disabled="account.busy"
+          @click="runAccountAction(account.cancelLogin)"
         >
           <X :size="15" />取消登录
         </button>
         <button
           v-else
           class="secondary"
-          :disabled="app.busy || app.accountBusy !== null"
-          @click="runAccountAction(app.login)"
+          :disabled="account.busy || account.accountBusy !== null"
+          @click="runAccountAction(account.login)"
         >
           <Plus :size="15" />添加华为账号
         </button>
         <button
-          v-if="app.accountConnected"
+          v-if="session.accountConnected"
           class="secondary"
-          :disabled="app.busy || app.accountBusy !== null"
-          @click="runAccountAction(app.signOut)"
+          :disabled="account.busy || account.accountBusy !== null"
+          @click="runAccountAction(account.signOut)"
         >
           <LogOut :size="15" />退出当前账号
         </button>
@@ -192,17 +193,17 @@ onBeforeUnmount(() => {
     >
       <span class="avatar">
         <LoaderCircle
-          v-if="app.snapshot?.loginInProgress"
+          v-if="session.snapshot?.loginInProgress"
           class="spin"
           :size="18"
           aria-hidden="true"
         />
-        <CircleUserRound v-else-if="!app.accountConnected" :size="21" />
-        <template v-else>{{ (app.snapshot?.account.displayName || "H").slice(0, 1).toUpperCase() }}</template>
+        <CircleUserRound v-else-if="!session.accountConnected" :size="21" />
+        <template v-else>{{ (session.snapshot?.account.displayName || "H").slice(0, 1).toUpperCase() }}</template>
       </span>
       <span class="account-trigger-copy">
-        <strong>{{ app.snapshot?.account.displayName || "登录华为账号" }}</strong>
-        <small>{{ app.statusLabel }}</small>
+        <strong>{{ session.snapshot?.account.displayName || "登录华为账号" }}</strong>
+        <small>{{ session.statusLabel }}</small>
       </span>
       <ChevronUp :size="15" :class="{ rotated: open }" />
     </button>

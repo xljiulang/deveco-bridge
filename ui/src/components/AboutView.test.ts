@@ -1,22 +1,27 @@
-import { mountWithAppProps as mount } from "../test-utils";
 import { describe, expect, it, vi } from "vitest";
-import { PROJECT_HOME_URL } from "../stores/appComposition";
+import {
+  createTestSnapshot,
+  createTestStores,
+  mountWithStores,
+} from "../test-utils";
+import { PROJECT_HOME_URL } from "../stores/uiStore";
 import AboutView from "./AboutView.vue";
 
 describe("AboutView", () => {
   it("uses the detail layout with the DevEco project address", async () => {
-    const openProjectHome = vi.fn();
-    const wrapper = mount(AboutView, {
-      props: {
-        app: {
-          snapshot: {
-            version: "0.1.0",
-          },
-          baseUrl: "http://127.0.0.1:11234/v1",
-          openProjectHome,
-        } as never,
+    const stores = createTestStores();
+    stores.session.snapshot = createTestSnapshot({
+      version: "0.1.0",
+      gateway: {
+        listening: false,
+        port: 11234,
+        baseUrl: "http://127.0.0.1:11234/v1",
       },
     });
+    const openProjectHome = vi
+      .spyOn(stores.ui, "openProjectHome")
+      .mockResolvedValue(undefined);
+    const wrapper = mountWithStores(AboutView, stores);
 
     expect(wrapper.find("h1").text()).toBe("DevEco Bridge");
     expect(wrapper.text()).toContain("运行方式");
@@ -33,4 +38,3 @@ describe("AboutView", () => {
     expect(PROJECT_HOME_URL).toBe("https://github.com/xljiulang/deveco-bridge");
   });
 });
-

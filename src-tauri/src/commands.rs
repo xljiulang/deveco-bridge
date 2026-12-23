@@ -133,6 +133,7 @@ pub async fn start_login(
         ));
     }
     let state_for_task = Arc::clone(state.inner());
+    let app_for_task = app.clone();
     tauri::async_runtime::spawn(async move {
         let outcome = match wait_for_login_callback(session, cancel_rx, LOGIN_TIMEOUT).await {
             LoginWaitOutcome::Callback(callback) => {
@@ -187,9 +188,10 @@ pub async fn start_login(
             })
             .await;
         if finished.is_some() {
-            emit_state(&app, &state_for_task).await;
+            emit_state(&app_for_task, &state_for_task).await;
         }
     });
+    emit_state(&app, &state).await;
     Ok(AccountStatus {
         state: deveco_bridge::account::AccountState::SigningIn,
         ..AccountStatus::default()

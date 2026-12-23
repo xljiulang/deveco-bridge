@@ -1,74 +1,57 @@
-import { mountWithAppProps as mount } from "../test-utils";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  createTestSnapshot,
+  createTestStores,
+  mountWithStores,
+} from "../test-utils";
+import type { AppSnapshot } from "../types";
 import ConnectView from "./ConnectView.vue";
 
-function app(signedIn: boolean) {
-  return {
-    snapshot: {
-      account: {
-        state: signedIn ? "connected" : "signedOut",
-        displayName: signedIn ? "alice" : null,
-        userName: signedIn ? "alice" : null,
-      },
-      accounts: [],
-      gateway: {
-        listening: signedIn,
-        port: 11234,
-        baseUrl: signedIn ? "http://127.0.0.1:11234/v1" : null,
-        error: null,
-      },
-      settings: { localPort: 11234, httpLogFilter: "abnormal", launchAtLogin: false },
-      version: "0.1.0",
-      logsPath: "logs",
-      httpLogsPath: "http-traces",
-      models: signedIn
-        ? [
-            {
-              id: "DeepSeek-V4.1-Flash-1017",
-              displayName: "DeepSeek V4.1 Flash",
-              contextWindow: 131072,
-              maxOutputTokens: 8192,
-              inputModalities: ["text"],
-              supportsTools: true,
-              supportsStreaming: true,
-              supportsReasoning: true,
-            },
-            {
-              id: "GLM-5.3",
-              displayName: "GLM-5.3",
-              contextWindow: 65536,
-              maxOutputTokens: 4096,
-              inputModalities: ["text"],
-              supportsTools: true,
-              supportsStreaming: true,
-              supportsReasoning: false,
-            },
-          ]
-        : [],
-      quota: signedIn
-        ? {
-            hourly: {
-              enabled: true,
-              periodHours: 24,
-              total: 500000000,
-              used: 1000,
-              remaining: 499999000,
-            },
-          }
-        : null,
-      loginInProgress: false,
+const mocks = vi.hoisted(() => ({
+  refreshQuota: vi.fn(),
+}));
+
+vi.mock("../api", () => ({
+  activateAccount: vi.fn(),
+  cancelLogin: vi.fn(),
+  dismissError: vi.fn(),
+  getLogs: vi.fn(),
+  getSnapshot: vi.fn(),
+  listHttpTraces: vi.fn(),
+  logout: vi.fn(),
+  openExternal: vi.fn(),
+  openHttpTrace: vi.fn(),
+  openLogsFolder: vi.fn(),
+  refreshModels: vi.fn(),
+  refreshQuota: mocks.refreshQuota,
+  removeAccount: vi.fn(),
+  saveSettings: vi.fn(),
+  startGateway: vi.fn(),
+  startLogin: vi.fn(),
+  stopGateway: vi.fn(),
+}));
+
+function stores(signedIn: boolean) {
+  const result = createTestStores();
+  result.session.snapshot = createTestSnapshot({
+    account: {
+      state: signedIn ? "connected" : "signedOut",
+      displayName: signedIn ? "alice" : null,
+      userName: signedIn ? "alice" : null,
     },
-    accountConnected: signedIn,
-    gatewayListening: signedIn,
-    ready: signedIn,
-    statusLabel: signedIn ? "在线" : "未登录",
-    baseUrl: "http://127.0.0.1:11234/v1",
+    gateway: {
+      listening: signedIn,
+      port: 11234,
+      baseUrl: signedIn ? "http://127.0.0.1:11234/v1" : null,
+      error: null,
+    },
     models: signedIn
       ? [
           {
             id: "DeepSeek-V4.1-Flash-1017",
             displayName: "DeepSeek V4.1 Flash",
             contextWindow: 131072,
+            maxOutputTokens: 8192,
             inputModalities: ["text"],
             supportsTools: true,
             supportsStreaming: true,
@@ -86,38 +69,36 @@ function app(signedIn: boolean) {
           },
         ]
       : [],
-    quotaBucket: signedIn
+    quota: signedIn
       ? {
-          enabled: true,
-          periodHours: 24,
-          total: 500000000,
-          used: 1000,
-          remaining: 499999000,
+          hourly: {
+            enabled: true,
+            periodHours: 24,
+            total: 500000000,
+            used: 1000,
+            remaining: 499999000,
+          },
+          fetchedAt: 1,
         }
       : null,
-    busy: false,
-    quotaLoading: false,
-    copiedKey: null,
-    pipelineSteps: [],
-    login: () => undefined,
-    cancelLogin: () => undefined,
-    toggleGateway: () => undefined,
-    updateQuota: () => undefined,
-    updateModels: () => undefined,
-    refreshQuotaNow: () => undefined,
-    copyValue: () => undefined,
-  };
+  });
+  return result;
 }
 
 describe("ConnectView", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.refreshQuota.mockResolvedValue(createTestSnapshot());
+  });
+
   it("offers independent Huawei login when signed out", () => {
-    const wrapper = mount(ConnectView, { props: { app: app(false) as never } });
+    const wrapper = mountWithStores(ConnectView, stores(false));
     expect(wrapper.text()).toContain("登录华为账号");
     expect(wrapper.text()).toContain("不会读取或修改 DevEco Code");
   });
 
   it("shows the local endpoint, quota and model catalog when ready", () => {
-    const wrapper = mount(ConnectView, { props: { app: app(true) as never } });
+    const wrapper = mountWithStores(ConnectView, stores(true));
     expect(wrapper.text()).toContain("http://127.0.0.1:11234/v1");
     expect(wrapper.text()).toContain("DeepSeek-V4.1-Flash-1017");
     expect(wrapper.text()).toContain("今日共享额度");
@@ -134,10 +115,11 @@ describe("ConnectView", () => {
   });
 
   it("embeds the endpoint copy action in the endpoint box", async () => {
-    const copyValue = vi.fn();
-    const ready = app(true);
-    ready.copyValue = copyValue;
-    const wrapper = mount(ConnectView, { props: { app: ready as never } });
+    const ready = stores(true);
+    const copyValue = vi
+      .spyOn(ready.ui, "copyValue")
+      .mockResolvedValue(undefined);
+    const wrapper = mountWithStores(ConnectView, ready);
 
     const endpoint = wrapper.get(".endpoint-url");
     expect(endpoint.get("code").text()).toBe("http://127.0.0.1:11234/v1");
@@ -155,11 +137,15 @@ describe("ConnectView", () => {
   });
 
   it("shows an actionable empty quota state and manual refresh", async () => {
-    const ready = app(true);
-    ready.quotaBucket = null as never;
-    const refreshQuotaNow = vi.fn();
-    ready.refreshQuotaNow = refreshQuotaNow;
-    const wrapper = mount(ConnectView, { props: { app: ready as never } });
+    const ready = stores(true);
+    ready.session.snapshot = {
+      ...ready.session.snapshot!,
+      quota: null,
+    };
+    const refreshQuotaNow = vi
+      .spyOn(ready.quota, "refreshQuotaNow")
+      .mockResolvedValue(undefined);
+    const wrapper = mountWithStores(ConnectView, ready);
 
     expect(wrapper.text()).toContain("尚未读取额度信息");
     expect(wrapper.text()).toContain("重新读取额度");
@@ -167,24 +153,39 @@ describe("ConnectView", () => {
     expect(refreshQuotaNow).toHaveBeenCalledTimes(1);
   });
 
-  it("shows a loading state while quota is being read", () => {
-    const ready = app(true);
-    ready.quotaBucket = null as never;
-    ready.quotaLoading = true;
-    const wrapper = mount(ConnectView, { props: { app: ready as never } });
+  it("shows a loading state while quota is being read", async () => {
+    const ready = stores(true);
+    ready.session.snapshot = {
+      ...ready.session.snapshot!,
+      quota: null,
+    };
+    let resolveRefresh!: (value: AppSnapshot) => void;
+    mocks.refreshQuota.mockImplementationOnce(
+      () =>
+        new Promise<AppSnapshot>((resolve) => {
+          resolveRefresh = resolve;
+        }),
+    );
+    const wrapper = mountWithStores(ConnectView, ready);
+    const refresh = ready.quota.refreshQuotaNow();
+    await wrapper.vm.$nextTick();
 
     expect(wrapper.text()).toContain("正在读取额度");
     expect(wrapper.get(".quota-refresh").attributes("disabled")).toBeDefined();
+    resolveRefresh(createTestSnapshot());
+    await refresh;
   });
 
   it("offers cancel while waiting for browser authorization", async () => {
-    const signedOut = app(false);
-    signedOut.snapshot.loginInProgress = true;
-    const cancelLogin = vi.fn();
-    signedOut.cancelLogin = cancelLogin;
-    const wrapper = mount(ConnectView, {
-      props: { app: signedOut as never },
-    });
+    const signedOut = stores(false);
+    signedOut.session.snapshot = {
+      ...signedOut.session.snapshot!,
+      loginInProgress: true,
+    } satisfies AppSnapshot;
+    const cancelLogin = vi
+      .spyOn(signedOut.account, "cancelLogin")
+      .mockResolvedValue(undefined);
+    const wrapper = mountWithStores(ConnectView, signedOut);
 
     expect(wrapper.text()).toContain("正在等待浏览器授权");
     const cancel = wrapper

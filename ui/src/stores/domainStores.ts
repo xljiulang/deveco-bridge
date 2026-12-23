@@ -1,132 +1,15 @@
 import { inject, provide } from "vue";
-import type { AppComposition } from "./appComposition";
+import type { createAccountStore } from "./accountStore";
+import type { createLogsStore } from "./logsStore";
+import type { createQuotaStore } from "./quotaStore";
+import type { createSessionStore } from "./sessionStore";
+import type { createUiStore } from "./uiStore";
 
-export type SessionStore = Pick<
-  AppComposition,
-  | "snapshot"
-  | "accountConnected"
-  | "ready"
-  | "gatewayListening"
-  | "baseUrl"
-  | "statusLabel"
-  | "settingsDraft"
-  | "settingsDirty"
-  | "httpLogOptions"
-  | "busy"
-  | "models"
-  | "quotaBucket"
-  | "quotaLoading"
-  | "quotaState"
-  | "refreshQuotaNow"
-  | "save"
-  | "toggleGateway"
-  | "updateModels"
-  | "copiedKey"
-  | "copyValue"
-  | "login"
-  | "cancelLogin"
-  | "openProjectHome"
->;
-export type AccountStore = Pick<
-  AppComposition,
-  | "accounts"
-  | "accountConnected"
-  | "accountBusy"
-  | "busy"
-  | "snapshot"
-  | "statusLabel"
-  | "login"
-  | "cancelLogin"
-  | "switchAccount"
-  | "signOut"
-  | "requestRemoveAccount"
->;
-export type LogsStore = Pick<
-  AppComposition,
-  | "logMode"
-  | "logFilter"
-  | "logLevelOptions"
-  | "logs"
-  | "httpTraces"
-  | "filteredLogs"
-  | "runtimeLogsState"
-  | "httpTracesState"
-  | "loadLogs"
-  | "loadHttpTraces"
-  | "openLogs"
-  | "openTrace"
-  | "showLogsFolder"
-  | "snapshot"
->;
-export type QuotaStore = Pick<
-  AppComposition,
-  "quotaBucket" | "quotaLoading" | "quotaState" | "refreshQuotaNow"
->;
-export type UiStore = Pick<
-  AppComposition,
-  | "tab"
-  | "error"
-  | "notice"
-  | "pendingRemoval"
-  | "busy"
-  | "openConnect"
-  | "openSettings"
-  | "openLogs"
-  | "openAbout"
-  | "reportError"
-  | "dismissError"
-  | "clearNotice"
-  | "cancelRemoveAccount"
-  | "confirmRemoveAccount"
->;
-
-export const DOMAIN_KEYS = {
-  session: "devecoBridgeSessionStore",
-  account: "devecoBridgeAccountStore",
-  logs: "devecoBridgeLogsStore",
-  quota: "devecoBridgeQuotaStore",
-  ui: "devecoBridgeUiStore",
-} as const;
-
-function sliceStore<T extends object>(
-  app: AppComposition,
-  keys: readonly (keyof T)[],
-): T {
-  const store: Record<PropertyKey, unknown> = {};
-  for (const key of keys) {
-    Object.defineProperty(store, key, {
-      enumerable: true,
-      get: () => (app as unknown as Record<PropertyKey, unknown>)[key as PropertyKey],
-    });
-  }
-  return store as T;
-}
-
-const SESSION_FIELDS: (keyof SessionStore)[] = [
-  "snapshot", "accountConnected", "ready", "gatewayListening", "baseUrl",
-  "statusLabel", "settingsDraft", "settingsDirty", "httpLogOptions", "busy",
-  "models", "quotaBucket", "quotaLoading", "quotaState", "refreshQuotaNow", "save",
-  "toggleGateway", "updateModels", "copiedKey", "copyValue", "login",
-  "cancelLogin", "openProjectHome",
-];
-const ACCOUNT_FIELDS: (keyof AccountStore)[] = [
-  "accounts", "accountConnected", "accountBusy", "busy", "snapshot",
-  "statusLabel", "login", "cancelLogin", "switchAccount", "signOut",
-  "requestRemoveAccount",
-];
-const LOGS_FIELDS: (keyof LogsStore)[] = [
-  "logMode", "logFilter", "logLevelOptions", "logs", "httpTraces",
-  "filteredLogs", "runtimeLogsState", "httpTracesState", "loadLogs",
-  "loadHttpTraces", "openLogs", "openTrace", "showLogsFolder", "snapshot",
-];
-const QUOTA_FIELDS: (keyof QuotaStore)[] = [
-  "quotaBucket", "quotaLoading", "quotaState", "refreshQuotaNow",
-];
-const UI_FIELDS: (keyof UiStore)[] = [
-  "tab", "error", "notice", "pendingRemoval", "busy", "openConnect",
-  "openSettings", "openLogs", "openAbout", "reportError", "dismissError",
-  "clearNotice", "cancelRemoveAccount", "confirmRemoveAccount",
-];
+export type SessionStore = ReturnType<typeof createSessionStore>;
+export type AccountStore = ReturnType<typeof createAccountStore>;
+export type LogsStore = ReturnType<typeof createLogsStore>;
+export type QuotaStore = ReturnType<typeof createQuotaStore>;
+export type UiStore = ReturnType<typeof createUiStore>;
 
 export interface AppStores {
   session: SessionStore;
@@ -136,15 +19,13 @@ export interface AppStores {
   ui: UiStore;
 }
 
-export function createDomainStores(app: AppComposition): AppStores {
-  return {
-    session: sliceStore<SessionStore>(app, SESSION_FIELDS),
-    account: sliceStore<AccountStore>(app, ACCOUNT_FIELDS),
-    logs: sliceStore<LogsStore>(app, LOGS_FIELDS),
-    quota: sliceStore<QuotaStore>(app, QUOTA_FIELDS),
-    ui: sliceStore<UiStore>(app, UI_FIELDS),
-  };
-}
+export const DOMAIN_KEYS = {
+  session: "devecoBridgeSessionStore",
+  account: "devecoBridgeAccountStore",
+  logs: "devecoBridgeLogsStore",
+  quota: "devecoBridgeQuotaStore",
+  ui: "devecoBridgeUiStore",
+} as const;
 
 export function provideDomainStores(stores: AppStores) {
   provide(DOMAIN_KEYS.session, stores.session);
@@ -167,4 +48,3 @@ export const useAccountStore = () => injectStore<AccountStore>(DOMAIN_KEYS.accou
 export const useLogsStore = () => injectStore<LogsStore>(DOMAIN_KEYS.logs);
 export const useQuotaStore = () => injectStore<QuotaStore>(DOMAIN_KEYS.quota);
 export const useUiStore = () => injectStore<UiStore>(DOMAIN_KEYS.ui);
-

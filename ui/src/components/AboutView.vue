@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { ExternalLink, Info } from "@lucide/vue";
-import { useSessionStore } from "../stores/domainStores";
+import { useSessionStore, useUiStore } from "../stores/domainStores";
 
 const session = useSessionStore();
+const ui = useUiStore();
 </script>
 
 <template>
@@ -38,7 +39,7 @@ const session = useSessionStore();
             <button
               type="button"
               class="inline-link project-home-action"
-              @click="session.openProjectHome"
+              @click="ui.openProjectHome"
             >
               <ExternalLink :size="14" aria-hidden="true" />
               项目主页

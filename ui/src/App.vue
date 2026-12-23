@@ -13,21 +13,23 @@ import { provideDomainStores } from "./stores/domainStores";
 const stores = createAppStores();
 provideDomainStores(stores);
 const ui = stores.ui;
+const account = stores.account;
+const session = stores.session;
 </script>
 
 <template>
   <AppContextMenu @error="ui.reportError" />
   <div
     class="shell"
-    :inert="Boolean(ui.pendingRemoval)"
-    :aria-hidden="ui.pendingRemoval ? 'true' : undefined"
+    :inert="Boolean(account.pendingRemoval)"
+    :aria-hidden="account.pendingRemoval ? 'true' : undefined"
   >
     <AppSidebar />
     <main class="content">
       <div v-if="ui.error" class="banner error" role="alert">
         <AlertTriangle :size="18" />
         <span>{{ ui.error }}</span>
-        <button class="icon-button" aria-label="关闭错误" @click="ui.dismissError">
+        <button class="icon-button" aria-label="关闭错误" @click="session.dismissError">
           <X :size="16" />
         </button>
       </div>
@@ -47,13 +49,13 @@ const ui = stores.ui;
   </div>
 
   <ConfirmDialog
-    :open="Boolean(ui.pendingRemoval)"
-    :title="ui.pendingRemoval ? `从本机移除 ${ui.pendingRemoval.displayName}？` : ''"
+    :open="Boolean(account.pendingRemoval)"
+    :title="account.pendingRemoval ? `从本机移除 ${account.pendingRemoval.displayName}？` : ''"
     description="保存的华为登录凭据会从本机删除，之后需要重新登录。"
     confirm-label="移除账号"
-    :busy="ui.busy"
-    @cancel="ui.cancelRemoveAccount"
-    @confirm="ui.confirmRemoveAccount"
+    :busy="account.busy"
+    @cancel="account.cancelRemoveAccount"
+    @confirm="account.confirmRemoveAccount"
   />
 </template>
 

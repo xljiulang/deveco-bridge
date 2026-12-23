@@ -1,12 +1,13 @@
-import { computed, ref, type ComputedRef, type Ref } from "vue";
+import { computed, ref } from "vue";
 import { refreshQuota } from "../api";
 import { formatError } from "../format";
 import type { AppSnapshot, AsyncState, AsyncStatus, QuotaBucket } from "../types";
 
 export function useQuotaState(options: {
-  snapshot: Ref<AppSnapshot | null>;
-  accountConnected: ComputedRef<boolean>;
-  quotaBucket: ComputedRef<QuotaBucket | null>;
+  snapshot: () => AppSnapshot | null;
+  setSnapshot: (value: AppSnapshot) => void;
+  accountConnected: () => boolean;
+  quotaBucket: () => QuotaBucket | null;
   clear: () => void;
   report: (message: string) => void;
   showNotice: (message: string) => void;
@@ -16,14 +17,14 @@ export function useQuotaState(options: {
   const quotaError = ref<string | null>(null);
   const quotaState = computed<AsyncState<QuotaBucket | null>>(() => ({
     status: quotaStatus.value,
-    data: options.quotaBucket.value,
+    data: options.quotaBucket(),
     error: quotaError.value,
   }));
 
   async function loadQuota(quiet: boolean) {
     if (
       quotaLoading.value ||
-      !options.accountConnected.value ||
+      !options.accountConnected() ||
       (quiet && document.visibilityState !== "visible")
     ) {
       return;
@@ -32,12 +33,24 @@ export function useQuotaState(options: {
     quotaStatus.value = "loading";
     quotaError.value = null;
     if (!quiet) options.clear();
+    const requestedUserName = options.snapshot()?.account.userName ?? null;
+    const isCurrentRequest = () =>
+      options.accountConnected() &&
+      (options.snapshot()?.account.userName ?? null) === requestedUserName;
     try {
       const next = await refreshQuota();
-      if (options.accountConnected.value) options.snapshot.value = next;
+      if (!isCurrentRequest()) {
+        quotaStatus.value = "idle";
+        return;
+      }
+      options.setSnapshot(next);
       quotaStatus.value = "success";
       if (!quiet) options.showNotice("额度已刷新");
     } catch (cause) {
+      if (!isCurrentRequest()) {
+        quotaStatus.value = "idle";
+        return;
+      }
       quotaError.value = formatError(cause);
       quotaStatus.value = "error";
       if (!quiet) options.report(quotaError.value);
