@@ -167,9 +167,15 @@ code {
 .account-popover-actions { display: grid; gap: 4px; padding-top: 5px; border-top: 1px solid var(--line-soft); }
 .account-popover-actions button { width: 100%; justify-content: flex-start; white-space: nowrap; }
 
-.content { min-width: 0; overflow: auto; padding: 25px 30px 44px; }
-.page { width: min(100%, 1120px); margin: 0 auto; }
-.page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 20px; margin-bottom: 22px; }
+.content {
+  display: flex; min-width: 0; min-height: 0; flex-direction: column;
+  overflow: auto; padding: 25px 30px 44px;
+}
+.page {
+  display: flex; min-height: 0; flex: 1 0 auto; flex-direction: column;
+  width: min(100%, 1120px); margin: 0 auto;
+}
+.page-head { display: flex; flex: 0 0 auto; align-items: flex-end; justify-content: space-between; gap: 20px; margin-bottom: 22px; }
 .page-title, .page-head > div:first-child { min-width: 0; }
 .eyebrow, .card-label { margin: 0; color: var(--accent); font-size: 11px; font-weight: 760; letter-spacing: .12em; text-transform: uppercase; }
 .title-row { display: flex; align-items: center; gap: 11px; margin-top: 5px; }
@@ -186,7 +192,7 @@ p { color: var(--muted-strong); line-height: 1.55; }
 .badge.dot::before { width: 6px; height: 6px; content: ""; border-radius: 50%; background: currentColor; }
 
 .banner {
-  display: flex; width: min(100%, 1120px); align-items: center; gap: 10px; margin: 0 auto 16px;
+  display: flex; flex: 0 0 auto; width: min(100%, 1120px); align-items: center; gap: 10px; margin: 0 auto 16px;
   padding: 10px 12px; border: 1px solid var(--line); border-radius: 11px; font-size: 13px;
 }
 .banner span { min-width: 0; flex: 1; overflow-wrap: anywhere; }
@@ -194,7 +200,7 @@ p { color: var(--muted-strong); line-height: 1.55; }
 .banner.notice { border-color: rgba(66,211,165,.3); background: var(--success-soft); color: #a8f0d9; }
 
 .signed-out {
-  display: flex; min-height: 480px; align-items: center; flex-direction: column; justify-content: center;
+  display: flex; min-height: 320px; flex: 1 0 auto; align-items: center; flex-direction: column; justify-content: center;
   padding: 46px 24px; border: 1px solid var(--line-soft); border-radius: 18px;
   background: radial-gradient(circle at 50% 15%, rgba(92,184,255,.08), transparent 42%), var(--panel-soft);
   text-align: center;
