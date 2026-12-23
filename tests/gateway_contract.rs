@@ -1,4 +1,4 @@
-use deveco_bridge::account::{AccountManager, AccountState, AccountStore, LoginResult};
+use deveco_bridge::account::{AccountService, AccountState, AccountStore, LoginResult};
 use deveco_bridge::deveco_api::{DevEcoClient, ModelCatalog};
 use deveco_bridge::gateway::{GatewayConfig, GatewayHandle};
 use deveco_bridge::http_trace::HttpTraceStore;
@@ -43,7 +43,7 @@ fn sse_empty_legacy_function_call() -> String {
 async fn start_gateway() -> (MockServer, GatewayHandle, String) {
     let upstream = MockServer::start().await;
     let temp = tempfile::tempdir().unwrap();
-    let accounts = Arc::new(AccountManager::with_store(AccountStore::new(
+    let accounts = Arc::new(AccountService::with_store(AccountStore::new(
         temp.path().join("accounts.bin"),
     )));
     accounts
@@ -351,7 +351,7 @@ async fn foreign_browser_origin_is_rejected() {
 async fn rejected_token_is_refreshed_and_retried_once() {
     let upstream = MockServer::start().await;
     let temp = tempfile::tempdir().unwrap();
-    let accounts = Arc::new(AccountManager::with_store(AccountStore::new(
+    let accounts = Arc::new(AccountService::with_store(AccountStore::new(
         temp.path().join("accounts.bin"),
     )));
     accounts
@@ -446,7 +446,7 @@ async fn rejected_token_is_refreshed_and_retried_once() {
 async fn rejected_refresh_token_marks_account_expired() {
     let upstream = MockServer::start().await;
     let temp = tempfile::tempdir().unwrap();
-    let accounts = Arc::new(AccountManager::with_store(AccountStore::new(
+    let accounts = Arc::new(AccountService::with_store(AccountStore::new(
         temp.path().join("accounts.bin"),
     )));
     accounts
@@ -508,7 +508,7 @@ async fn rejected_refresh_token_marks_account_expired() {
 async fn second_rejected_access_token_marks_account_expired() {
     let upstream = MockServer::start().await;
     let temp = tempfile::tempdir().unwrap();
-    let accounts = Arc::new(AccountManager::with_store(AccountStore::new(
+    let accounts = Arc::new(AccountService::with_store(AccountStore::new(
         temp.path().join("accounts.bin"),
     )));
     accounts
@@ -585,7 +585,7 @@ async fn second_rejected_access_token_marks_account_expired() {
 async fn trace_all_policy_records_redacted_gateway_exchange() {
     let upstream = MockServer::start().await;
     let temp = tempfile::tempdir().unwrap();
-    let accounts = Arc::new(AccountManager::with_store(AccountStore::new(
+    let accounts = Arc::new(AccountService::with_store(AccountStore::new(
         temp.path().join("accounts.bin"),
     )));
     accounts
@@ -843,7 +843,7 @@ async fn chat_retries_transport_failure_before_sse_bytes() {
     });
 
     let temp = tempfile::tempdir().unwrap();
-    let accounts = Arc::new(AccountManager::with_store(AccountStore::new(
+    let accounts = Arc::new(AccountService::with_store(AccountStore::new(
         temp.path().join("accounts.bin"),
     )));
     accounts

@@ -1,5 +1,5 @@
 use deveco_bridge::account::{
-    retry_after_invalid_token, AccountError, AccountEvent, AccountManager, AccountState,
+    retry_after_invalid_token, AccountError, AccountEvent, AccountService, AccountState,
     AccountStore, LoginResult, RefreshResult,
 };
 use deveco_bridge::deveco_api::DevEcoApiError;
@@ -22,7 +22,7 @@ fn login_result(name: &str, token: &str, expires_at: i64) -> LoginResult {
 fn account_store_encrypts_credentials_on_disk() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("accounts.bin");
-    let manager = AccountManager::with_store(AccountStore::new(&path));
+    let manager = AccountService::with_store(AccountStore::new(&path));
 
     manager
         .complete_login(login_result("alice", "secret-access", i64::MAX))
@@ -39,7 +39,7 @@ fn account_store_encrypts_credentials_on_disk() {
 #[test]
 fn saved_accounts_can_switch_and_be_removed() {
     let temp = tempfile::tempdir().unwrap();
-    let manager = AccountManager::with_store(AccountStore::new(temp.path().join("accounts.bin")));
+    let manager = AccountService::with_store(AccountStore::new(temp.path().join("accounts.bin")));
     manager
         .complete_login(login_result("alice", "a-token", i64::MAX))
         .unwrap();
@@ -58,7 +58,7 @@ fn saved_accounts_can_switch_and_be_removed() {
 #[test]
 fn dismiss_error_clears_account_error_without_changing_state() {
     let temp = tempfile::tempdir().unwrap();
-    let manager = AccountManager::with_store(AccountStore::new(temp.path().join("accounts.bin")));
+    let manager = AccountService::with_store(AccountStore::new(temp.path().join("accounts.bin")));
     manager
         .complete_login(login_result("alice", "a-token", i64::MAX))
         .unwrap();
@@ -74,7 +74,7 @@ fn dismiss_error_clears_account_error_without_changing_state() {
 #[test]
 fn login_errors_are_visible_without_dropping_a_connected_session() {
     let temp = tempfile::tempdir().unwrap();
-    let manager = AccountManager::with_store(AccountStore::new(temp.path().join("connected.bin")));
+    let manager = AccountService::with_store(AccountStore::new(temp.path().join("connected.bin")));
     manager
         .complete_login(login_result("alice", "a-token", i64::MAX))
         .unwrap();
@@ -91,7 +91,7 @@ fn login_errors_are_visible_without_dropping_a_connected_session() {
     assert_eq!(manager.accounts().len(), 1);
 
     let signed_out =
-        AccountManager::with_store(AccountStore::new(temp.path().join("signed-out.bin")));
+        AccountService::with_store(AccountStore::new(temp.path().join("signed-out.bin")));
     signed_out.set_error("华为账号登录失败，请重新登录");
     assert_eq!(signed_out.status().state, AccountState::Failed);
     signed_out.reset_login_state();
@@ -102,7 +102,7 @@ fn login_errors_are_visible_without_dropping_a_connected_session() {
 #[test]
 fn logout_clears_active_session_but_preserves_saved_account() {
     let temp = tempfile::tempdir().unwrap();
-    let manager = AccountManager::with_store(AccountStore::new(temp.path().join("accounts.bin")));
+    let manager = AccountService::with_store(AccountStore::new(temp.path().join("accounts.bin")));
     manager
         .complete_login(login_result("alice", "a-token", i64::MAX))
         .unwrap();
@@ -119,13 +119,13 @@ fn expired_access_token_with_saved_jwt_reloads_as_connected() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("accounts.bin");
     {
-        let manager = AccountManager::with_store(AccountStore::new(&path));
+        let manager = AccountService::with_store(AccountStore::new(&path));
         manager
             .complete_login(login_result("alice", "expired-access", 0))
             .unwrap();
     }
 
-    let reloaded = AccountManager::with_store(AccountStore::new(&path));
+    let reloaded = AccountService::with_store(AccountStore::new(&path));
 
     assert_eq!(reloaded.status().state, AccountState::Connected);
     assert_eq!(reloaded.status().expires_at, Some(0));
@@ -138,7 +138,7 @@ async fn refreshes_only_when_access_token_enters_five_minute_window() {
 
     let outside = tempfile::tempdir().unwrap();
     let outside_manager =
-        AccountManager::with_store(AccountStore::new(outside.path().join("accounts.bin")));
+        AccountService::with_store(AccountStore::new(outside.path().join("accounts.bin")));
     outside_manager
         .complete_login(login_result(
             "outside",
@@ -164,7 +164,7 @@ async fn refreshes_only_when_access_token_enters_five_minute_window() {
 
     let within = tempfile::tempdir().unwrap();
     let within_manager =
-        AccountManager::with_store(AccountStore::new(within.path().join("accounts.bin")));
+        AccountService::with_store(AccountStore::new(within.path().join("accounts.bin")));
     within_manager
         .complete_login(login_result(
             "within",
@@ -215,7 +215,7 @@ fn refresh_errors_classify_only_rejected_credentials_as_terminal() {
 async fn terminal_refresh_error_marks_account_expired() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("accounts.bin");
-    let manager = AccountManager::with_store(AccountStore::new(&path));
+    let manager = AccountService::with_store(AccountStore::new(&path));
     manager
         .complete_login(login_result("alice", "expired", 0))
         .unwrap();
@@ -236,7 +236,7 @@ async fn terminal_refresh_error_marks_account_expired() {
     assert!(manager.accounts().is_empty());
     assert!(manager.access_token_for("alice").is_none());
 
-    let reloaded = AccountManager::with_store(AccountStore::new(&path));
+    let reloaded = AccountService::with_store(AccountStore::new(&path));
     assert!(reloaded.accounts().is_empty());
     assert_eq!(reloaded.status().state, AccountState::SignedOut);
 }
@@ -244,7 +244,7 @@ async fn terminal_refresh_error_marks_account_expired() {
 #[tokio::test]
 async fn transient_refresh_error_preserves_connected_account() {
     let temp = tempfile::tempdir().unwrap();
-    let manager = AccountManager::with_store(AccountStore::new(temp.path().join("accounts.bin")));
+    let manager = AccountService::with_store(AccountStore::new(temp.path().join("accounts.bin")));
     manager
         .complete_login(login_result("alice", "expired", 0))
         .unwrap();
@@ -264,7 +264,7 @@ async fn transient_refresh_error_preserves_connected_account() {
 #[tokio::test]
 async fn missing_jwt_is_terminal_without_calling_refresh() {
     let temp = tempfile::tempdir().unwrap();
-    let manager = AccountManager::with_store(AccountStore::new(temp.path().join("accounts.bin")));
+    let manager = AccountService::with_store(AccountStore::new(temp.path().join("accounts.bin")));
     let mut login = login_result("alice", "expired", 0);
     login.jwt_token.clear();
     manager.complete_login(login).unwrap();
@@ -296,7 +296,7 @@ async fn missing_jwt_is_terminal_without_calling_refresh() {
 fn expiring_one_account_clears_only_that_record_and_notifies_listener() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("accounts.bin");
-    let manager = AccountManager::with_store(AccountStore::new(&path));
+    let manager = AccountService::with_store(AccountStore::new(&path));
     manager
         .complete_login(login_result("alice", "a-token", i64::MAX))
         .unwrap();
@@ -319,7 +319,7 @@ fn expiring_one_account_clears_only_that_record_and_notifies_listener() {
     assert_eq!(accounts[0].user_name, "bob");
     assert!(!accounts[0].active);
 
-    let reloaded = AccountManager::with_store(AccountStore::new(&path));
+    let reloaded = AccountService::with_store(AccountStore::new(&path));
     let reloaded_accounts = reloaded.accounts();
     assert_eq!(reloaded_accounts.len(), 1);
     assert_eq!(reloaded_accounts[0].user_name, "bob");
@@ -329,7 +329,7 @@ fn expiring_one_account_clears_only_that_record_and_notifies_listener() {
 #[test]
 fn expiring_a_stale_account_does_not_remove_the_new_active_account() {
     let temp = tempfile::tempdir().unwrap();
-    let manager = AccountManager::with_store(AccountStore::new(temp.path().join("accounts.bin")));
+    let manager = AccountService::with_store(AccountStore::new(temp.path().join("accounts.bin")));
     manager
         .complete_login(login_result("alice", "a-token", i64::MAX))
         .unwrap();
@@ -349,7 +349,7 @@ fn expiring_a_stale_account_does_not_remove_the_new_active_account() {
 #[tokio::test]
 async fn refresh_after_account_switch_does_not_overwrite_new_account() {
     let temp = tempfile::tempdir().unwrap();
-    let manager = Arc::new(AccountManager::with_store(AccountStore::new(
+    let manager = Arc::new(AccountService::with_store(AccountStore::new(
         temp.path().join("accounts.bin"),
     )));
     manager
@@ -396,7 +396,7 @@ async fn successful_refresh_persists_new_access_token_for_restart() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("accounts.bin");
     {
-        let manager = AccountManager::with_store(AccountStore::new(&path));
+        let manager = AccountService::with_store(AccountStore::new(&path));
         manager
             .complete_login(login_result("alice", "expired", 0))
             .unwrap();
@@ -413,7 +413,7 @@ async fn successful_refresh_persists_new_access_token_for_restart() {
             .unwrap();
     }
 
-    let reloaded = AccountManager::with_store(AccountStore::new(&path));
+    let reloaded = AccountService::with_store(AccountStore::new(&path));
     assert_eq!(
         reloaded.access_token_for("alice").as_deref(),
         Some("fresh-token")
@@ -473,7 +473,7 @@ async fn second_invalid_token_is_terminal_without_another_refresh() {
 #[tokio::test]
 async fn concurrent_expired_calls_refresh_only_once() {
     let temp = tempfile::tempdir().unwrap();
-    let manager = Arc::new(AccountManager::with_store(AccountStore::new(
+    let manager = Arc::new(AccountService::with_store(AccountStore::new(
         temp.path().join("accounts.bin"),
     )));
     manager
@@ -510,7 +510,7 @@ async fn concurrent_expired_calls_refresh_only_once() {
 #[tokio::test]
 async fn force_refresh_replaces_rejected_unexpired_token() {
     let temp = tempfile::tempdir().unwrap();
-    let manager = AccountManager::with_store(AccountStore::new(temp.path().join("accounts.bin")));
+    let manager = AccountService::with_store(AccountStore::new(temp.path().join("accounts.bin")));
     manager
         .complete_login(login_result("alice", "rejected", i64::MAX))
         .unwrap();
