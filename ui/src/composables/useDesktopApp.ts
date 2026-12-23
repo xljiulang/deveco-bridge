@@ -64,6 +64,8 @@ export function useDesktopApp() {
     logs,
     httpTraces,
     filteredLogs,
+    runtimeLogsState,
+    httpTracesState,
     loadLogs,
     loadHttpTraces,
   } = useLogsData({ setLoadFailure, clearLoadFailure });
@@ -83,10 +85,11 @@ export function useDesktopApp() {
   let unlisten: UnlistenFn | undefined;
   let logTimer: number | undefined;
   let quotaTimer: number | undefined;
-  const { quotaLoading, refreshQuotaQuietly, refreshQuotaNow } =
+  const { quotaLoading, quotaState, refreshQuotaQuietly, refreshQuotaNow } =
     useQuotaState({
       snapshot,
       accountConnected,
+      quotaBucket,
       clear,
       report,
       showNotice,
@@ -295,12 +298,15 @@ export function useDesktopApp() {
     logFilter,
     busy,
     quotaLoading,
+    quotaState,
     accountBusy,
     error,
     notice,
     logs,
     filteredLogs,
+    runtimeLogsState,
     httpTraces,
+    httpTracesState,
     copiedKey,
     pendingRemoval,
     settingsDraft,

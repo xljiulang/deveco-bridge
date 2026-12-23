@@ -100,3 +100,11 @@ export interface HttpTraceSummary {
   responseTruncated: boolean;
   result: string;
 }
+
+export type AsyncStatus = "idle" | "loading" | "success" | "error";
+
+export interface AsyncState<T> {
+  status: AsyncStatus;
+  data: T;
+  error: string | null;
+}
