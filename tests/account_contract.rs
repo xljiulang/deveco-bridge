@@ -1,6 +1,6 @@
 use deveco_bridge::account::{
-    retry_after_invalid_token, AccountError, AccountManager, AccountState, AccountStore,
-    LoginResult, RefreshResult,
+    retry_after_invalid_token, AccountError, AccountEvent, AccountManager, AccountState,
+    AccountStore, LoginResult, RefreshResult,
 };
 use deveco_bridge::deveco_api::DevEcoApiError;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -304,15 +304,11 @@ fn expiring_one_account_clears_only_that_record_and_notifies_listener() {
         .complete_login(login_result("bob", "b-token", i64::MAX))
         .unwrap();
     manager.activate_account("alice").unwrap();
-    let notifications = Arc::new(AtomicUsize::new(0));
-    let notifications_for_listener = Arc::clone(&notifications);
-    manager.set_session_expired_listener(move || {
-        notifications_for_listener.fetch_add(1, Ordering::SeqCst);
-    });
+    let mut events = manager.subscribe_events();
 
     manager.mark_expired_for("alice", "revoked");
 
-    assert_eq!(notifications.load(Ordering::SeqCst), 1);
+    assert_eq!(events.try_recv().unwrap(), AccountEvent::SessionExpired);
     let status = manager.status();
     assert_eq!(status.state, AccountState::Expired);
     assert_eq!(status.user_name, None);

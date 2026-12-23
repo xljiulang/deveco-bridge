@@ -3,9 +3,8 @@ use super::store::{state_for, AccountBook, AccountStore};
 use super::LoginState;
 use super::{AccountError, AccountEvent};
 use chrono::Utc;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
-pub(super) type SessionExpiredListener = Arc<dyn Fn() + Send + Sync>;
 pub(super) const CLEANUP_PERSISTENCE_WARNING: &str = "失效账号记录未能清除，请检查账号文件权限";
 
 pub(super) struct RuntimeState {
@@ -25,7 +24,6 @@ pub struct AccountService {
     pub(super) store: AccountStore,
     pub(super) state: Mutex<RuntimeState>,
     pub(super) refresh_lock: tokio::sync::Mutex<()>,
-    pub(super) session_expired_listener: Mutex<Option<SessionExpiredListener>>,
     pub(super) login_state: LoginState,
     events: tokio::sync::broadcast::Sender<AccountEvent>,
 }
@@ -88,7 +86,6 @@ impl AccountService {
                 revision: 0,
             }),
             refresh_lock: tokio::sync::Mutex::new(()),
-            session_expired_listener: Mutex::new(None),
             login_state: LoginState::default(),
             events: tokio::sync::broadcast::channel(64).0,
         }

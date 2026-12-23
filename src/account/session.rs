@@ -5,16 +5,8 @@ use super::manager::{
 use super::model::{AccountState, AccountStatus, RefreshResult};
 use super::{AccountError, AccountEvent, ACCESS_TOKEN_REFRESH_LEEWAY_MS};
 use std::future::Future;
-use std::sync::Arc;
 
 impl AccountService {
-    pub fn set_session_expired_listener(&self, listener: impl Fn() + Send + Sync + 'static) {
-        *self
-            .session_expired_listener
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::new(listener));
-    }
-
     pub async fn ensure_access_token<F, Fut>(
         &self,
         now_ms: i64,
@@ -245,14 +237,6 @@ impl AccountService {
             };
         }
         self.emit_event(AccountEvent::SessionExpired);
-        let listener = self
-            .session_expired_listener
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
-        if let Some(listener) = listener {
-            listener();
-        }
     }
 
     fn remember_refresh_error(&self, user_name: &str, revision: u64, error: &AccountError) {
