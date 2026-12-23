@@ -21,6 +21,7 @@ const panel = ref<HTMLElement | null>(null);
 const open = ref(false);
 const highlighted = ref(-1);
 const panelStyle = ref<Record<string, string>>({});
+const PANEL_MIN_WIDTH = 148;
 
 const selectedIndex = computed(() =>
   props.options.findIndex((option) => option.value === props.modelValue),
@@ -44,19 +45,22 @@ function firstEnabled(from: number, direction: 1 | -1): number {
 function positionPanel() {
   const rect = trigger.value?.getBoundingClientRect();
   if (!rect) return;
-  const estimatedHeight = Math.min(
-    props.options.length * 36 + 10,
-    Math.min(320, window.innerHeight - 24),
-  );
-  const openAbove =
-    rect.bottom + 6 + estimatedHeight > window.innerHeight - 8 &&
-    rect.top - 6 > estimatedHeight;
+  const panelHeight =
+    panel.value?.offsetHeight ||
+    Math.min(props.options.length * 32 + 10, 320, window.innerHeight - 24);
+  const maxWidth = Math.max(0, window.innerWidth - 16);
+  const width = Math.min(Math.max(rect.width, PANEL_MIN_WIDTH), maxWidth);
+  const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
+  const below = rect.bottom + 6;
+  const above = rect.top - panelHeight - 6;
+  const top =
+    below + panelHeight > window.innerHeight - 8 && above >= 8
+      ? above
+      : below;
   panelStyle.value = {
-    left: `${Math.max(8, Math.min(rect.left, window.innerWidth - rect.width - 8))}px`,
-    top: openAbove
-      ? `${Math.max(8, rect.top - estimatedHeight - 6)}px`
-      : `${rect.bottom + 6}px`,
-    width: `${rect.width}px`,
+    left: `${left}px`,
+    top: `${Math.max(8, Math.min(top, window.innerHeight - panelHeight - 8))}px`,
+    width: `${width}px`,
   };
 }
 
@@ -67,6 +71,7 @@ async function show() {
     selectedIndex.value >= 0 ? selectedIndex.value : firstEnabled(0, 1);
   positionPanel();
   await nextTick();
+  positionPanel();
   const selected = panel.value?.querySelector<HTMLElement>('[aria-selected="true"]');
   if (selected?.scrollIntoView) {
     selected.scrollIntoView({ block: "nearest" });

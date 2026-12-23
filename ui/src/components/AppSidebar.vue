@@ -18,17 +18,33 @@ defineProps<{ app: DesktopApp }>();
     </div>
 
     <nav class="nav" aria-label="主导航">
-      <button :class="{ active: app.tab === 'connect' }" @click="app.openConnect">
+      <button
+        :class="{ active: app.tab === 'connect' }"
+        :aria-current="app.tab === 'connect' ? 'page' : undefined"
+        @click="app.openConnect"
+      >
         <Cable :size="16" /><span>连接</span>
-        <span class="nav-status" :class="{ live: app.ready }" />
+        <span class="nav-status" :class="{ live: app.ready }" aria-hidden="true" />
       </button>
-      <button :class="{ active: app.tab === 'settings' }" @click="app.openSettings">
+      <button
+        :class="{ active: app.tab === 'settings' }"
+        :aria-current="app.tab === 'settings' ? 'page' : undefined"
+        @click="app.openSettings"
+      >
         <SettingsIcon :size="16" /><span>设置</span>
       </button>
-      <button :class="{ active: app.tab === 'logs' }" @click="app.openLogs">
+      <button
+        :class="{ active: app.tab === 'logs' }"
+        :aria-current="app.tab === 'logs' ? 'page' : undefined"
+        @click="app.openLogs"
+      >
         <ScrollText :size="16" /><span>日志</span>
       </button>
-      <button :class="{ active: app.tab === 'about' }" @click="app.openAbout">
+      <button
+        :class="{ active: app.tab === 'about' }"
+        :aria-current="app.tab === 'about' ? 'page' : undefined"
+        @click="app.openAbout"
+      >
         <Info :size="16" /><span>关于</span>
       </button>
     </nav>

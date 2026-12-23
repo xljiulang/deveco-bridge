@@ -20,7 +20,11 @@ describe("LogsView", () => {
             { time: "2", level: "info", message: "filtered only" },
           ],
           filteredLogs: [
-            { time: "2", level: "info", message: "filtered only" },
+            {
+              time: "2026-12-19T19:16:44.713130600",
+              level: "warn",
+              message: "filtered only",
+            },
           ],
           snapshot: {
             logsPath: "C:\\Users\\demo\\logs",
@@ -38,6 +42,11 @@ describe("LogsView", () => {
     expect(wrapper.find('[aria-label="日志级别"]').exists()).toBe(true);
     expect(wrapper.text()).toContain("C:\\Users\\demo\\logs");
     expect(wrapper.text()).toContain("filtered only");
+    expect(wrapper.get(".log-time").text()).toBe("12-19 19:16:44");
+    expect(wrapper.get(".log-time").attributes("title")).toBe(
+      "2026-12-19T19:16:44.713130600",
+    );
+    expect(wrapper.get(".log-header").text()).toContain("消息");
     expect(wrapper.text()).not.toContain("raw only");
   });
 
@@ -57,7 +66,7 @@ describe("LogsView", () => {
           httpTraces: [
             {
               id: "trace-1",
-              startedAt: "2026-12-15T00:00:00+08:00",
+              startedAt: "2026-12-15T00:00:00",
               method: "POST",
               path: "/v1/chat/completions",
               status: 502,
@@ -85,5 +94,6 @@ describe("LogsView", () => {
     const row = wrapper.get(".http-log-row");
     expect(row.attributes("aria-label")).toContain("状态 502");
     expect(row.attributes("aria-label")).toContain("耗时 123 毫秒");
+    expect(row.get(".http-log-main small").text()).toBe("12-15 00:00:00");
   });
 });

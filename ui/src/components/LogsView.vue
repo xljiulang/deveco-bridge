@@ -8,7 +8,7 @@ import {
 } from "@lucide/vue";
 import SelectMenu from "./SelectMenu.vue";
 import type { DesktopApp } from "../composables/useDesktopApp";
-import { formatBytes } from "../format";
+import { formatBytes, formatLocalTimestamp } from "../format";
 
 defineProps<{ app: DesktopApp }>();
 </script>
@@ -28,10 +28,11 @@ defineProps<{ app: DesktopApp }>();
         </p>
       </div>
       <div class="head-actions log-actions">
-        <div class="mode-switch" aria-label="日志类型">
+        <div class="mode-switch" role="group" aria-label="日志类型">
           <button
             type="button"
             :class="{ active: app.logMode === 'runtime' }"
+            :aria-pressed="app.logMode === 'runtime'"
             @click="app.logMode = 'runtime'; app.loadLogs()"
           >
             运行日志
@@ -39,6 +40,7 @@ defineProps<{ app: DesktopApp }>();
           <button
             type="button"
             :class="{ active: app.logMode === 'http' }"
+            :aria-pressed="app.logMode === 'http'"
             @click="app.logMode = 'http'; app.loadHttpTraces()"
           >
             HTTP 记录
@@ -77,12 +79,17 @@ defineProps<{ app: DesktopApp }>();
         <strong>暂无日志</strong>
         <span>应用运行信息会显示在这里。</span>
       </div>
+      <div v-if="app.filteredLogs.length > 0" class="log-header" aria-hidden="true">
+        <span>时间</span>
+        <span>级别</span>
+        <span>消息</span>
+      </div>
       <div
         v-for="(entry, index) in app.filteredLogs"
         :key="`${entry.time}-${index}`"
         class="log-row"
       >
-        <span class="log-time">{{ entry.time }}</span>
+        <span class="log-time" :title="entry.time">{{ formatLocalTimestamp(entry.time) }}</span>
         <span class="log-level" :class="entry.level">{{ entry.level }}</span>
         <span class="log-message">{{ entry.message }}</span>
       </div>
@@ -121,7 +128,7 @@ defineProps<{ app: DesktopApp }>();
         >
           <span class="http-log-main">
             <strong>{{ trace.method }} {{ trace.path }}</strong>
-            <small>{{ trace.startedAt }}</small>
+            <small :title="trace.startedAt">{{ formatLocalTimestamp(trace.startedAt) }}</small>
           </span>
           <span class="http-log-protocol">{{ trace.protocol }}</span>
           <span

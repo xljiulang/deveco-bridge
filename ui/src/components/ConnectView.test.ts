@@ -96,12 +96,14 @@ function app(signedIn: boolean) {
         }
       : null,
     busy: false,
+    quotaLoading: false,
     copiedKey: null,
     pipelineSteps: [],
     login: () => undefined,
     toggleGateway: () => undefined,
     updateQuota: () => undefined,
     updateModels: () => undefined,
+    refreshQuotaNow: () => undefined,
     copyValue: () => undefined,
   };
 }
@@ -146,5 +148,28 @@ describe("ConnectView", () => {
 
     const hint = wrapper.get(".hint-box");
     expect(endpoint.element.contains(hint.element)).toBe(false);
+  });
+
+  it("shows an actionable empty quota state and manual refresh", async () => {
+    const ready = app(true);
+    ready.quotaBucket = null as never;
+    const refreshQuotaNow = vi.fn();
+    ready.refreshQuotaNow = refreshQuotaNow;
+    const wrapper = mount(ConnectView, { props: { app: ready as never } });
+
+    expect(wrapper.text()).toContain("尚未读取额度信息");
+    expect(wrapper.text()).toContain("重新读取额度");
+    await wrapper.get(".quota-refresh").trigger("click");
+    expect(refreshQuotaNow).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows a loading state while quota is being read", () => {
+    const ready = app(true);
+    ready.quotaBucket = null as never;
+    ready.quotaLoading = true;
+    const wrapper = mount(ConnectView, { props: { app: ready as never } });
+
+    expect(wrapper.text()).toContain("正在读取额度");
+    expect(wrapper.get(".quota-refresh").attributes("disabled")).toBeDefined();
   });
 });

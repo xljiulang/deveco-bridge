@@ -139,6 +139,30 @@ describe("useDesktopApp", () => {
     wrapper.unmount();
   });
 
+  it("refreshes quota manually with a visible loading state", async () => {
+    let resolveRefresh!: (value: AppSnapshot) => void;
+    mocks.refreshQuota.mockImplementationOnce(
+      () =>
+        new Promise<AppSnapshot>((resolve) => {
+          resolveRefresh = resolve;
+        }),
+    );
+    const wrapper = mount(Harness);
+    await flushPromises();
+    const app = (wrapper.vm as unknown as { app: ReturnType<typeof useDesktopApp> }).app;
+
+    const pending = app.refreshQuotaNow();
+    expect(app.quotaLoading).toBe(true);
+    resolveRefresh(snapshot({ version: "quota-refreshed" }));
+    await pending;
+    await flushPromises();
+
+    expect(app.quotaLoading).toBe(false);
+    expect(app.snapshot?.version).toBe("quota-refreshed");
+    expect(app.notice).toBe("额度已刷新");
+    wrapper.unmount();
+  });
+
   it("filters runtime logs by level in reverse order", async () => {
     mocks.getLogs.mockResolvedValueOnce([
       { time: "1", level: "info", message: "old info" },

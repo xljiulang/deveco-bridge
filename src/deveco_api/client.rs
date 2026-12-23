@@ -122,8 +122,23 @@ impl DevEcoClient {
         let info = envelope
             .user_info
             .ok_or_else(|| DevEcoApiError::Decode("校验响应缺少 userInfo".to_string()))?;
-        if !info.national_code.trim().eq_ignore_ascii_case("CN") {
+        if info.access_token.trim().is_empty() {
+            return if refresh {
+                Err(DevEcoApiError::InvalidToken)
+            } else {
+                Err(DevEcoApiError::Decode(
+                    "校验响应缺少 accessToken".to_string(),
+                ))
+            };
+        }
+        let national_code = info.national_code.trim();
+        if !national_code.is_empty() && !national_code.eq_ignore_ascii_case("CN") {
             return Err(DevEcoApiError::Login("仅支持中国区华为账号".to_string()));
+        }
+        if national_code.is_empty() && !refresh {
+            return Err(DevEcoApiError::Decode(
+                "校验响应缺少 nationalCode".to_string(),
+            ));
         }
         Ok(info)
     }
@@ -241,9 +256,9 @@ struct JwtEnvelope {
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct UserInfoWire {
-    access_token: String,
+    access_token: Option<String>,
     refresh_token: Option<String>,
-    national_code: String,
+    national_code: Option<String>,
     real_name: Option<Value>,
 }
 
@@ -254,9 +269,9 @@ impl<'de> serde::Deserialize<'de> for UserInfo {
     {
         let wire = UserInfoWire::deserialize(deserializer)?;
         Ok(Self {
-            access_token: wire.access_token,
+            access_token: wire.access_token.unwrap_or_default(),
             refresh_token: wire.refresh_token.unwrap_or_default(),
-            national_code: wire.national_code,
+            national_code: wire.national_code.unwrap_or_default(),
             is_real_name: match wire.real_name {
                 Some(Value::Bool(value)) => value,
                 Some(Value::String(value)) => value.eq_ignore_ascii_case("true"),

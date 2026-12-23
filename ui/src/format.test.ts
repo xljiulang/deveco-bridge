@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   formatBytes,
+  formatLocalTimestamp,
   formatTokens,
+  quotaPeriodLabel,
   settingsEqual,
   usagePercent,
   validatePort,
@@ -14,6 +16,14 @@ describe("format helpers", () => {
     expect(formatBytes(2048)).toBe("2.0 KiB");
   });
 
+  it("formats RFC3339 timestamps for log rows and keeps invalid values", () => {
+    expect(
+      formatLocalTimestamp("2026-12-19T19:16:44.713130600"),
+    ).toBe("12-19 19:16:44");
+    expect(formatLocalTimestamp("1")).toBe("1");
+    expect(formatLocalTimestamp("not-a-date")).toBe("not-a-date");
+  });
+
   it("calculates a bounded quota progress", () => {
     expect(
       usagePercent({
@@ -24,6 +34,9 @@ describe("format helpers", () => {
         remaining: 499_696_074,
       }),
     ).toBeCloseTo(0.0607852, 5);
+    expect(quotaPeriodLabel(24)).toBe("今日共享额度");
+    expect(quotaPeriodLabel(168)).toBe("本周共享额度");
+    expect(quotaPeriodLabel(720)).toBe("本月共享额度");
   });
 
   it("validates gateway ports", () => {

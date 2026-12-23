@@ -4,7 +4,7 @@ import { PROJECT_HOME_URL } from "../composables/useDesktopApp";
 import AboutView from "./AboutView.vue";
 
 describe("AboutView", () => {
-  it("uses the CNB detail layout with the DevEco project address", async () => {
+  it("uses the detail layout with the DevEco project address", async () => {
     const openProjectHome = vi.fn();
     const wrapper = mount(AboutView, {
       props: {

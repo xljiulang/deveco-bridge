@@ -1,9 +1,14 @@
 <script setup lang="ts">
 import { CheckCircle2, Power, Save, ScrollText, Server } from "@lucide/vue";
+import { computed } from "vue";
 import SelectMenu from "./SelectMenu.vue";
+import { validatePort } from "../format";
 import type { DesktopApp } from "../composables/useDesktopApp";
 
-defineProps<{ app: DesktopApp }>();
+const props = defineProps<{ app: DesktopApp }>();
+const portError = computed(() =>
+  validatePort(Number(props.app.settingsDraft.localPort)),
+);
 </script>
 
 <template>
@@ -28,8 +33,20 @@ defineProps<{ app: DesktopApp }>();
         </div>
         <label class="settings-field">
           <span>监听端口</span>
-          <input v-model.number="app.settingsDraft.localPort" type="number" min="1" max="65535" />
-          <small>默认使用 11234，避免与 CNB Bridge 的 11233 冲突。</small>
+          <input
+            v-model.number="app.settingsDraft.localPort"
+            type="number"
+            min="1"
+            max="65535"
+            :aria-invalid="Boolean(portError)"
+            :aria-describedby="portError ? 'gateway-port-error' : 'gateway-port-hint'"
+          />
+          <small v-if="portError" id="gateway-port-error" class="field-error" role="alert">
+            {{ portError }}
+          </small>
+          <small v-else id="gateway-port-hint">
+            默认使用 11234；如果端口被占用，请改用其它端口。
+          </small>
         </label>
       </article>
 
@@ -39,7 +56,7 @@ defineProps<{ app: DesktopApp }>();
           <h2><ScrollText :size="16" />HTTP Trace</h2>
           <p>控制请求日志写入范围。Authorization、Cookie 和 API Key 始终脱敏。</p>
         </div>
-        <label class="settings-field narrow">
+        <div class="settings-field narrow">
           <span>记录策略</span>
           <SelectMenu
             v-model="app.settingsDraft.httpLogFilter"
@@ -47,7 +64,7 @@ defineProps<{ app: DesktopApp }>();
             aria-label="HTTP 日志记录策略"
           />
           <small>错误、断流和客户端中断在两种策略下都会保留。</small>
-        </label>
+        </div>
       </article>
 
       <article class="card settings-card">

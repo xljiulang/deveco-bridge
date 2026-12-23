@@ -93,12 +93,41 @@ describe("SelectMenu", () => {
     const panel = document.body.querySelector<HTMLElement>(".select-panel");
     expect(panel).not.toBeNull();
     expect(parseFloat(panel!.style.top)).toBeLessThan(150);
-    expect(panel!.style.width).toBe("120px");
+    expect(panel!.style.width).toBe("148px");
 
     window.dispatchEvent(new Event("resize"));
     expect(document.body.querySelector(".select-panel")).not.toBeNull();
     wrapper.unmount();
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("keeps narrow dropdowns readable and inside the viewport", async () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+      x: window.innerWidth - 70,
+      y: 20,
+      width: 60,
+      height: 34,
+      top: 20,
+      right: window.innerWidth - 10,
+      bottom: 54,
+      left: window.innerWidth - 70,
+      toJSON: () => ({}),
+    });
+    const wrapper = mount(SelectMenu, {
+      attachTo: document.body,
+      props: { modelValue: "all", options, ariaLabel: "日志级别" },
+    });
+    await wrapper.get(".select-trigger").trigger("click");
+
+    const panel = document.body.querySelector<HTMLElement>(".select-panel");
+    expect(panel).not.toBeNull();
+    expect(parseFloat(panel!.style.width)).toBeGreaterThanOrEqual(148);
+    expect(
+      parseFloat(panel!.style.left) + parseFloat(panel!.style.width),
+    ).toBeLessThanOrEqual(window.innerWidth - 8);
+
+    wrapper.unmount();
     vi.restoreAllMocks();
   });
 });

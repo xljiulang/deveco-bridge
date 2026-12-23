@@ -38,6 +38,7 @@ export function useDesktopApp() {
   const logMode = ref<LogMode>("runtime");
   const logFilter = ref<LogLevelFilter>("all");
   const busy = ref(false);
+  const quotaLoading = ref(false);
   const error = ref<string | null>(null);
   const notice = ref<string | null>(null);
   const logs = ref<LogEntry[]>([]);
@@ -57,7 +58,6 @@ export function useDesktopApp() {
   let copiedTimer: number | undefined;
   let logTimer: number | undefined;
   let quotaTimer: number | undefined;
-  let quotaRefreshing = false;
   let settingsHydrated = false;
   let refreshGeneration = 0;
 
@@ -240,23 +240,33 @@ export function useDesktopApp() {
     await run(() => refreshModels(), "模型目录已刷新");
   }
 
-  async function refreshQuotaQuietly() {
+  async function loadQuota(quiet: boolean) {
     if (
-      quotaRefreshing ||
-      document.visibilityState !== "visible" ||
-      !accountConnected.value
+      quotaLoading.value ||
+      !accountConnected.value ||
+      (quiet && document.visibilityState !== "visible")
     ) {
       return;
     }
-    quotaRefreshing = true;
+    quotaLoading.value = true;
+    if (!quiet) error.value = null;
     try {
       const next = await refreshQuota();
       if (accountConnected.value) snapshot.value = next;
-    } catch {
-      // Keep the last successful quota; automatic refresh is best-effort.
+      if (!quiet) showNotice("额度已刷新");
+    } catch (cause) {
+      if (!quiet) error.value = formatError(cause);
     } finally {
-      quotaRefreshing = false;
+      quotaLoading.value = false;
     }
+  }
+
+  async function refreshQuotaQuietly() {
+    await loadQuota(true);
+  }
+
+  async function refreshQuotaNow() {
+    await loadQuota(false);
   }
 
   async function save() {
@@ -362,6 +372,9 @@ export function useDesktopApp() {
 
   onMounted(async () => {
     await refresh();
+    if (accountConnected.value && !quotaBucket.value) {
+      void refreshQuotaQuietly();
+    }
     await Promise.all([loadLogs(), loadHttpTraces()]);
     unlisten = await listen("deveco-bridge://snapshot", () => {
       void refresh();
@@ -397,6 +410,7 @@ export function useDesktopApp() {
     logMode,
     logFilter,
     busy,
+    quotaLoading,
     accountBusy,
     error,
     notice,
@@ -425,6 +439,7 @@ export function useDesktopApp() {
     confirmRemoveAccount,
     toggleGateway,
     updateModels,
+    refreshQuotaNow,
     save,
     copyValue,
     loadLogs,

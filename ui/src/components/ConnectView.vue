@@ -16,6 +16,7 @@ import type { DesktopApp } from "../composables/useDesktopApp";
 import {
   formatContextWindow,
   formatTokens,
+  quotaPeriodLabel,
   usagePercent,
 } from "../format";
 
@@ -76,7 +77,7 @@ const percent = computed(() => usagePercent(props.app.quotaBucket));
 
           <div v-if="app.quotaBucket" class="quota">
             <div class="usage-summary">
-              <span>今日共享额度</span>
+              <span>{{ quotaPeriodLabel(app.quotaBucket.periodHours) }}</span>
               <strong>{{ formatTokens(app.quotaBucket.remaining) }} 剩余</strong>
             </div>
             <div class="progress-track" role="progressbar" :aria-valuenow="Math.round(percent)">
@@ -90,7 +91,32 @@ const percent = computed(() => usagePercent(props.app.quotaBucket));
               下次重置：{{ app.quotaBucket.nextResetTime }} · {{ app.quotaBucket.periodHours }} 小时周期
             </small>
           </div>
-          <p v-else class="empty-copy">尚未读取额度。</p>
+          <div v-else class="quota quota-empty" :aria-busy="app.quotaLoading">
+            <div class="usage-summary">
+              <span>共享额度</span>
+              <span class="quota-status">{{ app.quotaLoading ? "读取中" : "未读取" }}</span>
+            </div>
+            <p class="quota-empty-title">
+              {{ app.quotaLoading ? "正在读取额度…" : "尚未读取额度信息" }}
+            </p>
+            <small>
+              {{
+                app.quotaLoading
+                  ? "请稍候，完成后会自动显示可用额度。"
+                  : "登录后会自动读取，也可以手动重新读取。"
+              }}
+            </small>
+            <button
+              type="button"
+              class="secondary compact quota-refresh"
+              :disabled="app.quotaLoading || app.busy"
+              @click="app.refreshQuotaNow"
+            >
+              <LoaderCircle v-if="app.quotaLoading" class="spin" :size="14" />
+              <RefreshCw v-else :size="14" />
+              {{ app.quotaLoading ? "读取中…" : "重新读取额度" }}
+            </button>
+          </div>
 
         </article>
 
@@ -129,7 +155,12 @@ const percent = computed(() => usagePercent(props.app.quotaBucket));
             <RefreshCw :size="14" />刷新目录
           </button>
         </div>
-        <div class="model-list">
+        <div v-if="app.models.length === 0" class="empty-state">
+          <Cpu :size="28" aria-hidden="true" />
+          <strong>暂无模型</strong>
+          <span>点击“刷新目录”重试。</span>
+        </div>
+        <div v-else class="model-list">
           <section v-for="model in app.models" :key="model.id" class="model-item">
             <div class="model-item-head">
               <div>

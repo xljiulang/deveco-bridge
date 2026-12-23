@@ -181,3 +181,72 @@ async fn jwt_refresh_maps_forbidden_to_invalid_token() {
     let error = client.refresh("expired-jwt").await.unwrap_err();
     assert!(matches!(error, DevEcoApiError::InvalidToken));
 }
+
+#[tokio::test]
+async fn jwt_refresh_accepts_null_optional_fields() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/authrouter/auth/api/jwToken/check"))
+        .and(header("jwtToken", "expired-jwt"))
+        .and(header("refresh", "true"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "status": true,
+            "userInfo": {
+                "accessToken": "fresh-token",
+                "refreshToken": null,
+                "nationalCode": null,
+                "realName": null
+            }
+        })))
+        .mount(&server)
+        .await;
+
+    let client = DevEcoClient::with_base_url(server.uri());
+    let refreshed = client.refresh("expired-jwt").await.unwrap();
+    assert_eq!(refreshed.access_token, "fresh-token");
+    assert!(refreshed.refresh_token.is_empty());
+}
+
+#[tokio::test]
+async fn jwt_refresh_maps_null_access_token_to_invalid_token() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/authrouter/auth/api/jwToken/check"))
+        .and(header("refresh", "true"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "status": true,
+            "userInfo": {
+                "accessToken": null,
+                "refreshToken": "refresh",
+                "nationalCode": "CN"
+            }
+        })))
+        .mount(&server)
+        .await;
+
+    let client = DevEcoClient::with_base_url(server.uri());
+    let error = client.refresh("expired-jwt").await.unwrap_err();
+    assert!(matches!(error, DevEcoApiError::InvalidToken));
+}
+
+#[tokio::test]
+async fn jwt_refresh_still_rejects_non_china_accounts() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/authrouter/auth/api/jwToken/check"))
+        .and(header("refresh", "true"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "status": true,
+            "userInfo": {
+                "accessToken": "fresh-token",
+                "refreshToken": "refresh",
+                "nationalCode": "US"
+            }
+        })))
+        .mount(&server)
+        .await;
+
+    let client = DevEcoClient::with_base_url(server.uri());
+    let error = client.refresh("expired-jwt").await.unwrap_err();
+    assert!(matches!(error, DevEcoApiError::Login(_)));
+}

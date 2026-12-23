@@ -34,4 +34,28 @@ describe("SettingsView", () => {
     expect(trigger.text()).toContain("仅异常");
     expect(checkbox.labels?.length).toBe(1);
   });
+
+  it("shows an inline error for an out-of-range gateway port", () => {
+    const wrapper = mount(SettingsView, {
+      props: {
+        app: {
+          snapshot: { settings: {} },
+          settingsDraft: {
+            localPort: 70000,
+            httpLogFilter: "abnormal",
+            launchAtLogin: false,
+          },
+          settingsDirty: true,
+          httpLogOptions: [],
+          busy: false,
+          save: () => undefined,
+        } as never,
+      },
+    });
+
+    const number = wrapper.get('input[type="number"]');
+    expect(number.attributes("aria-invalid")).toBe("true");
+    expect(number.attributes("aria-describedby")).toBe("gateway-port-error");
+    expect(wrapper.get("#gateway-port-error").text()).toContain("1 到 65535");
+  });
 });

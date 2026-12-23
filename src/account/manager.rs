@@ -260,7 +260,9 @@ impl AccountManager {
             .account_mut(&active_name)
             .ok_or(AccountError::NoActiveAccount)?;
         stored.access_token = refreshed.access_token.clone();
-        stored.refresh_token = refreshed.refresh_token;
+        if !refreshed.refresh_token.is_empty() {
+            stored.refresh_token = refreshed.refresh_token;
+        }
         stored.expires_at = refreshed.expires_at;
         stored.is_real_name = refreshed.is_real_name;
         runtime.status = status_from_account(stored, None);
@@ -315,5 +317,42 @@ fn status_from_account(account: &StoredAccount, error: Option<String>) -> Accoun
         display_name: Some(account.user_name.clone()),
         error,
         expires_at: Some(account.expires_at),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_refreshed_token_keeps_stored_refresh_token() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = AccountStore::new(&temp.path().join("accounts.bin"));
+        let manager = AccountManager::with_store(store);
+        manager
+            .complete_login(LoginResult {
+                user_id: "id-alice".to_string(),
+                user_name: "alice".to_string(),
+                access_token: "old-access".to_string(),
+                refresh_token: "stored-refresh".to_string(),
+                jwt_token: "jwt-alice".to_string(),
+                expires_at: 1,
+                is_real_name: true,
+            })
+            .unwrap();
+
+        manager
+            .apply_refreshed(RefreshResult {
+                access_token: "new-access".to_string(),
+                refresh_token: String::new(),
+                expires_at: i64::MAX - 1,
+                is_real_name: false,
+            })
+            .unwrap();
+
+        let runtime = manager.state.lock().unwrap();
+        let account = runtime.book.active_account().unwrap();
+        assert_eq!(account.refresh_token, "stored-refresh");
+        assert_eq!(account.access_token, "new-access");
     }
 }
