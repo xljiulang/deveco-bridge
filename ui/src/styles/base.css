@@ -1,0 +1,112 @@
+:root {
+  color-scheme: dark;
+  font-family: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+  font-synthesis: none;
+  --bg: #0a0e13;
+  --panel: #11171f;
+  --panel-raised: #161e27;
+  --panel-soft: rgba(17, 23, 31, 0.72);
+  --line: #283442;
+  --line-soft: rgba(40, 52, 66, 0.62);
+  --text: #f2f6fa;
+  --muted: #96a5b5;
+  --muted-strong: #b9c5d1;
+  --accent: #5cb8ff;
+  --accent-strong: #7ac8ff;
+  --accent-soft: rgba(92, 184, 255, 0.12);
+  --accent-line: rgba(92, 184, 255, 0.34);
+  --accent-text: #a8dbff;
+  --success: #42d3a5;
+  --success-soft: rgba(66, 211, 165, 0.12);
+  --warning: #f4b860;
+  --warning-soft: rgba(244, 184, 96, 0.12);
+  --danger: #ff6b78;
+  --danger-soft: rgba(255, 107, 120, 0.12);
+  --radius: 14px;
+  --control-radius: 9px;
+  --shadow: 0 18px 44px rgba(0, 0, 0, 0.2);
+}
+
+* { box-sizing: border-box; }
+
+.app-context-menu {
+  position: fixed;
+  z-index: 1200;
+  display: grid;
+  min-width: 176px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel-raised);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.38);
+  backdrop-filter: blur(18px);
+}
+
+.app-context-menu button {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+}
+
+.app-context-menu-icon {
+  display: block;
+  width: 16px;
+  height: 16px;
+}
+
+.app-context-menu button:hover:not(:disabled),
+.app-context-menu button:focus-visible {
+  outline: none;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.app-context-menu button:disabled {
+  color: var(--muted);
+  opacity: 0.48;
+}
+
+.app-context-menu button[data-action="cut"],
+.app-context-menu button[data-action="paste"] {
+  margin-top: 4px;
+  border-top: 1px solid var(--line-soft);
+  border-radius: 0 0 8px 8px;
+  padding-top: 10px;
+}
+
+html, body, #app { height: 100%; margin: 0; }
+body { background: var(--bg); color: var(--text); text-rendering: optimizeLegibility; }
+button, input, select { font: inherit; }
+button {
+  display: inline-flex; min-height: 34px; align-items: center; justify-content: center;
+  gap: 7px; padding: 7px 13px; border: 1px solid transparent; border-radius: var(--control-radius);
+  background: var(--panel-raised); color: var(--text); font-size: 13px; font-weight: 650;
+  line-height: 1; cursor: pointer; transition: 140ms ease;
+}
+button:hover:not(:disabled) { border-color: #3a4b5d; background: #1a2430; }
+button:active:not(:disabled) { transform: translateY(1px); }
+button:disabled { opacity: .46; cursor: not-allowed; }
+button.primary { border-color: var(--accent-line); background: #17466b; color: #dff3ff; }
+button.primary:hover:not(:disabled) { background: #1b5683; }
+button.secondary { border-color: var(--line); background: var(--panel-raised); }
+button.danger { border-color: rgba(255,107,120,.35); background: var(--danger-soft); color: #ffc0c5; }
+button.compact { min-height: 30px; padding: 6px 10px; font-size: 12px; }
+button.large { min-height: 42px; padding: 10px 18px; }
+button.icon-button { width: 30px; min-height: 30px; padding: 0; background: transparent; color: var(--muted); }
+button:focus-visible, input:focus-visible, select:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 2px;
+}
+code {
+  font-family: "Cascadia Code", "Consolas", monospace; font-size: 12px;
+}
+

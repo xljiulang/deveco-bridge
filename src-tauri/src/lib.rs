@@ -1,4 +1,7 @@
+mod account_refresh;
 mod commands;
+mod file_commands;
+mod login;
 mod state;
 mod tray;
 
@@ -79,11 +82,11 @@ pub fn run() {
             commands::stop_gateway,
             commands::refresh_models,
             commands::refresh_quota,
-            commands::open_external,
-            commands::open_logs_folder,
-            commands::open_http_trace,
-            commands::get_logs,
-            commands::list_http_traces,
+            file_commands::open_external,
+            file_commands::open_logs_folder,
+            file_commands::open_http_trace,
+            file_commands::get_logs,
+            file_commands::list_http_traces,
         ])
         .run(tauri::generate_context!())
         .expect("failed to run DevEco Bridge");

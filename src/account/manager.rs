@@ -1,18 +1,15 @@
-use super::model::{
-    AccountState, AccountStatus, LoginResult, RefreshResult, SavedAccount, StoredAccount,
-};
+use super::model::{AccountState, AccountStatus, LoginResult, SavedAccount, StoredAccount};
 use super::store::{state_for, AccountBook, AccountStore};
-use super::{AccountError, ACCESS_TOKEN_REFRESH_LEEWAY_MS};
+use super::AccountError;
 use chrono::Utc;
-use std::future::Future;
 use std::sync::{Arc, Mutex};
 
-type SessionExpiredListener = Arc<dyn Fn() + Send + Sync>;
-const CLEANUP_PERSISTENCE_WARNING: &str = "失效账号记录未能清除，请检查账号文件权限";
+pub(super) type SessionExpiredListener = Arc<dyn Fn() + Send + Sync>;
+pub(super) const CLEANUP_PERSISTENCE_WARNING: &str = "失效账号记录未能清除，请检查账号文件权限";
 
-struct RuntimeState {
-    book: AccountBook,
-    status: AccountStatus,
+pub(super) struct RuntimeState {
+    pub(super) book: AccountBook,
+    pub(super) status: AccountStatus,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,10 +19,10 @@ pub struct IssuedAccessToken {
 }
 
 pub struct AccountManager {
-    store: AccountStore,
-    state: Mutex<RuntimeState>,
-    refresh_lock: tokio::sync::Mutex<()>,
-    session_expired_listener: Mutex<Option<SessionExpiredListener>>,
+    pub(super) store: AccountStore,
+    pub(super) state: Mutex<RuntimeState>,
+    pub(super) refresh_lock: tokio::sync::Mutex<()>,
+    pub(super) session_expired_listener: Mutex<Option<SessionExpiredListener>>,
 }
 
 impl AccountManager {
@@ -84,13 +81,6 @@ impl AccountManager {
             refresh_lock: tokio::sync::Mutex::new(()),
             session_expired_listener: Mutex::new(None),
         }
-    }
-
-    pub fn set_session_expired_listener(&self, listener: impl Fn() + Send + Sync + 'static) {
-        *self
-            .session_expired_listener
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::new(listener));
     }
 
     pub fn complete_login(&self, login: LoginResult) -> Result<AccountStatus, AccountError> {
@@ -258,222 +248,6 @@ impl AccountManager {
             .find(|account| account.user_name.eq_ignore_ascii_case(user_name))
             .map(|account| account.access_token.clone())
     }
-
-    pub async fn ensure_access_token<F, Fut>(
-        &self,
-        now_ms: i64,
-        refresh: F,
-    ) -> Result<String, AccountError>
-    where
-        F: FnOnce(String) -> Fut,
-        Fut: Future<Output = Result<RefreshResult, AccountError>>,
-    {
-        self.ensure_access_token_issued(now_ms, refresh)
-            .await
-            .map(|issued| issued.token)
-    }
-
-    pub async fn ensure_access_token_issued<F, Fut>(
-        &self,
-        now_ms: i64,
-        refresh: F,
-    ) -> Result<IssuedAccessToken, AccountError>
-    where
-        F: FnOnce(String) -> Fut,
-        Fut: Future<Output = Result<RefreshResult, AccountError>>,
-    {
-        self.ensure_access_token_inner(None, now_ms, refresh).await
-    }
-
-    pub async fn ensure_access_token_for<F, Fut>(
-        &self,
-        user_name: &str,
-        now_ms: i64,
-        refresh: F,
-    ) -> Result<IssuedAccessToken, AccountError>
-    where
-        F: FnOnce(String) -> Fut,
-        Fut: Future<Output = Result<RefreshResult, AccountError>>,
-    {
-        self.ensure_access_token_inner(Some(user_name), now_ms, refresh)
-            .await
-    }
-
-    async fn ensure_access_token_inner<F, Fut>(
-        &self,
-        expected_user_name: Option<&str>,
-        now_ms: i64,
-        refresh: F,
-    ) -> Result<IssuedAccessToken, AccountError>
-    where
-        F: FnOnce(String) -> Fut,
-        Fut: Future<Output = Result<RefreshResult, AccountError>>,
-    {
-        let account = active_account(self)?;
-        if expected_user_name
-            .is_some_and(|expected| !account.user_name.eq_ignore_ascii_case(expected))
-        {
-            return Err(AccountError::NoActiveAccount);
-        }
-        let user_name = account.user_name.clone();
-        let refresh_at = now_ms.saturating_add(ACCESS_TOKEN_REFRESH_LEEWAY_MS);
-        if account.expires_at > refresh_at {
-            return Ok(IssuedAccessToken {
-                user_name,
-                token: account.access_token,
-            });
-        }
-
-        let _guard = self.refresh_lock.lock().await;
-        let account = active_account(self)?;
-        if !account.user_name.eq_ignore_ascii_case(&user_name) {
-            return Err(AccountError::NoActiveAccount);
-        }
-        if account.expires_at > refresh_at {
-            return Ok(IssuedAccessToken {
-                user_name,
-                token: account.access_token,
-            });
-        }
-        if account.jwt_token.trim().is_empty() {
-            let error = AccountError::SessionExpired("缺少华为登录令牌".to_string());
-            self.mark_expired_for(&user_name, error.user_message());
-            return Err(error);
-        }
-        let refreshed = match refresh(account.jwt_token.clone()).await {
-            Ok(refreshed) => refreshed,
-            Err(error) => {
-                self.remember_refresh_error(&user_name, &error);
-                return Err(error);
-            }
-        };
-        let token = self.apply_refreshed_for(&user_name, refreshed)?;
-        Ok(IssuedAccessToken { user_name, token })
-    }
-
-    pub async fn force_refresh<F, Fut>(
-        &self,
-        now_ms: i64,
-        refresh: F,
-    ) -> Result<String, AccountError>
-    where
-        F: FnOnce(String) -> Fut,
-        Fut: Future<Output = Result<RefreshResult, AccountError>>,
-    {
-        let user_name = active_account(self)?.user_name;
-        self.force_refresh_for(&user_name, now_ms, refresh)
-            .await
-            .map(|issued| issued.token)
-    }
-
-    pub async fn force_refresh_for<F, Fut>(
-        &self,
-        user_name: &str,
-        _now_ms: i64,
-        refresh: F,
-    ) -> Result<IssuedAccessToken, AccountError>
-    where
-        F: FnOnce(String) -> Fut,
-        Fut: Future<Output = Result<RefreshResult, AccountError>>,
-    {
-        let _guard = self.refresh_lock.lock().await;
-        let account = active_account(self)?;
-        if !account.user_name.eq_ignore_ascii_case(user_name) {
-            return Err(AccountError::NoActiveAccount);
-        }
-        let user_name = account.user_name;
-        if account.jwt_token.trim().is_empty() {
-            let error = AccountError::SessionExpired("缺少华为登录令牌".to_string());
-            self.mark_expired_for(&user_name, error.user_message());
-            return Err(error);
-        }
-        let refreshed = match refresh(account.jwt_token.clone()).await {
-            Ok(refreshed) => refreshed,
-            Err(error) => {
-                self.remember_refresh_error(&user_name, &error);
-                return Err(error);
-            }
-        };
-        let token = self.apply_refreshed_for(&user_name, refreshed)?;
-        Ok(IssuedAccessToken { user_name, token })
-    }
-
-    fn apply_refreshed_for(
-        &self,
-        expected_user_name: &str,
-        refreshed: RefreshResult,
-    ) -> Result<String, AccountError> {
-        let mut runtime = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let active_name = runtime
-            .book
-            .active_user_name
-            .clone()
-            .ok_or(AccountError::NoActiveAccount)?;
-        if !active_name.eq_ignore_ascii_case(expected_user_name) {
-            return Err(AccountError::NoActiveAccount);
-        }
-        let stored = runtime
-            .book
-            .account_mut(&active_name)
-            .ok_or(AccountError::NoActiveAccount)?;
-        stored.access_token = refreshed.access_token.clone();
-        if !refreshed.refresh_token.is_empty() {
-            stored.refresh_token = refreshed.refresh_token;
-        }
-        stored.expires_at = refreshed.expires_at;
-        stored.is_real_name = refreshed.is_real_name;
-        runtime.status = status_from_account(stored, None);
-        self.store.save_book(&runtime.book)?;
-        Ok(refreshed.access_token)
-    }
-
-    pub fn mark_expired_for(&self, user_name: &str, message: impl Into<String>) {
-        {
-            let mut runtime = self
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let Some(active_user_name) = runtime.book.active_user_name.clone() else {
-                return;
-            };
-            if !active_user_name.eq_ignore_ascii_case(user_name) {
-                return;
-            }
-            runtime
-                .book
-                .accounts
-                .retain(|account| !account.user_name.eq_ignore_ascii_case(&active_user_name));
-            runtime.book.active_user_name = None;
-            let error = match self.store.save_book(&runtime.book) {
-                Ok(()) => message.into(),
-                Err(_) => format!("{}；{CLEANUP_PERSISTENCE_WARNING}", message.into()),
-            };
-            runtime.status = AccountStatus {
-                state: AccountState::Expired,
-                user_name: None,
-                display_name: None,
-                error: Some(error),
-                expires_at: None,
-            };
-        }
-        let listener = self
-            .session_expired_listener
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
-        if let Some(listener) = listener {
-            listener();
-        }
-    }
-
-    fn remember_refresh_error(&self, user_name: &str, error: &AccountError) {
-        if matches!(error, AccountError::SessionExpired(_)) {
-            self.mark_expired_for(user_name, error.user_message());
-        }
-    }
 }
 
 impl Default for AccountManager {
@@ -482,7 +256,7 @@ impl Default for AccountManager {
     }
 }
 
-fn active_account(manager: &AccountManager) -> Result<StoredAccount, AccountError> {
+pub(super) fn active_account(manager: &AccountManager) -> Result<StoredAccount, AccountError> {
     manager
         .state
         .lock()
@@ -493,7 +267,7 @@ fn active_account(manager: &AccountManager) -> Result<StoredAccount, AccountErro
         .ok_or(AccountError::NoActiveAccount)
 }
 
-fn status_from_account(account: &StoredAccount, error: Option<String>) -> AccountStatus {
+pub(super) fn status_from_account(account: &StoredAccount, error: Option<String>) -> AccountStatus {
     AccountStatus {
         state: state_for(account),
         user_name: Some(account.user_name.clone()),
@@ -506,6 +280,7 @@ fn status_from_account(account: &StoredAccount, error: Option<String>) -> Accoun
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::account::model::RefreshResult;
 
     #[test]
     fn empty_refreshed_token_keeps_stored_refresh_token() {

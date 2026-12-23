@@ -17,8 +17,17 @@ import {
   ref,
   type Component,
 } from "vue";
-
-type MenuAction = "undo" | "redo" | "cut" | "copy" | "paste" | "selectAll";
+import {
+  actionErrorMessage,
+  controlSelection,
+  dispatchInput,
+  isBlockedShortcut,
+  isEditableElement,
+  isTextInput,
+  queryCommandEnabled,
+  selectedText,
+  type MenuAction,
+} from "../utils/contextMenu";
 
 interface MenuItem {
   action: MenuAction;
@@ -68,47 +77,10 @@ const menuStyle = computed(() => ({
   top: `${y.value}px`,
 }));
 
-function isTextInput(element: HTMLElement | null): element is HTMLInputElement {
-  if (!(element instanceof HTMLInputElement)) return false;
-  return !["button", "checkbox", "color", "file", "hidden", "image", "radio", "range", "reset", "submit"].includes(
-    element.type,
-  );
-}
-
-function isEditableElement(element: HTMLElement | null): boolean {
-  return (
-    isTextInput(element) ||
-    element instanceof HTMLTextAreaElement ||
-    Boolean(element?.isContentEditable)
-  );
-}
-
-function controlSelection(element: HTMLInputElement | HTMLTextAreaElement) {
-  const start = element.selectionStart ?? element.value.length;
-  const end = element.selectionEnd ?? start;
-  return { start, end, text: element.value.slice(start, end) };
-}
-
-function selectedText(): string {
-  const element = target.value;
-  if (isTextInput(element) || element instanceof HTMLTextAreaElement) {
-    return element.type === "password" ? "" : controlSelection(element).text;
-  }
-  return window.getSelection()?.toString() ?? "";
-}
-
-function queryCommandEnabled(command: string): boolean {
-  try {
-    return document.queryCommandEnabled(command);
-  } catch {
-    return false;
-  }
-}
-
 function refreshAvailability() {
   const element = target.value;
   const editable = isEditableElement(element);
-  const text = selectedText();
+  const text = selectedText(target.value);
   availability.undo = editable && queryCommandEnabled("undo");
   availability.redo = editable && queryCommandEnabled("redo");
   availability.cut = editable && text.length > 0;
@@ -164,40 +136,9 @@ function close(restoreFocus: boolean) {
   }
 }
 
-function dispatchInput(
-  element: HTMLInputElement | HTMLTextAreaElement,
-  inputType: string,
-  data: string | null,
-) {
-  element.dispatchEvent(
-    new InputEvent("input", {
-      bubbles: true,
-      inputType,
-      data,
-    }),
-  );
-}
-
 async function copyText(text: string) {
   if (!text) return;
   await writeText(text);
-}
-
-function actionErrorMessage(action: MenuAction): string {
-  switch (action) {
-    case "copy":
-      return "复制失败，请检查剪贴板权限";
-    case "cut":
-      return "剪切失败，请检查剪贴板权限";
-    case "paste":
-      return "粘贴失败，请检查剪贴板权限";
-    case "undo":
-      return "撤销失败，请重试";
-    case "redo":
-      return "重做失败，请重试";
-    case "selectAll":
-      return "全选失败，请重试";
-  }
 }
 
 async function execute(action: MenuAction) {
@@ -212,10 +153,10 @@ async function execute(action: MenuAction) {
         }
         break;
       case "copy":
-        await copyText(selectedText());
+        await copyText(selectedText(target.value));
         break;
       case "cut": {
-        const text = selectedText();
+        const text = selectedText(target.value);
         await copyText(text);
         if (isTextInput(element) || element instanceof HTMLTextAreaElement) {
           const { start, end } = controlSelection(element);
@@ -302,18 +243,6 @@ function onDocumentKeydown(event: KeyboardEvent) {
     event.preventDefault();
     focusRelative(-1);
   }
-}
-
-function isBlockedShortcut(event: KeyboardEvent): boolean {
-  if (["F5", "F11", "F12"].includes(event.key)) return true;
-  if (event.altKey && ["ArrowLeft", "ArrowRight"].includes(event.key)) {
-    return true;
-  }
-  if (!event.ctrlKey) return false;
-  const key = event.key.toLowerCase();
-  if (["r", "p", "s", "o", "u"].includes(key)) return true;
-  if (event.shiftKey && ["r", "i", "j", "c"].includes(key)) return true;
-  return ["+", "=", "-", "_", "0"].includes(key);
 }
 
 function onDocumentPointerDown(event: PointerEvent) {

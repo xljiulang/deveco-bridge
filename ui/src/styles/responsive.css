@@ -1,0 +1,6 @@
+@media (max-width: 980px) {
+  .shell { grid-template-columns: 200px minmax(0,1fr); }
+  .content { padding: 22px 20px 38px; }
+  .card-grid, .settings-card { grid-template-columns: 1fr; }
+  .settings-field.narrow, .switch-row { justify-self: start; }
+}

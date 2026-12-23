@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, useId } from "vue";
 import { Check, ChevronDown } from "@lucide/vue";
+import { useFloatingPanel } from "../composables/useFloatingPanel";
 
 const props = withDefaults(
   defineProps<{
@@ -20,7 +21,6 @@ const trigger = ref<HTMLButtonElement | null>(null);
 const panel = ref<HTMLElement | null>(null);
 const open = ref(false);
 const highlighted = ref(-1);
-const panelStyle = ref<Record<string, string>>({});
 const PANEL_MIN_WIDTH = 148;
 const baseId = useId();
 const listboxId = `${baseId}-listbox`;
@@ -37,6 +37,13 @@ const activeDescendant = computed(() =>
     ? optionId(highlighted.value)
     : undefined,
 );
+const { style: panelStyle, position: positionPanel } = useFloatingPanel({
+  trigger,
+  panel,
+  preferredWidth: (width) => Math.max(width, PANEL_MIN_WIDTH),
+  estimateHeight: () =>
+    Math.min(props.options.length * 32 + 10, 320, window.innerHeight - 24),
+});
 
 function firstEnabled(from: number, direction: 1 | -1): number {
   if (props.options.length === 0) return -1;
@@ -48,28 +55,6 @@ function firstEnabled(from: number, direction: 1 | -1): number {
     index += direction;
   }
   return -1;
-}
-
-function positionPanel() {
-  const rect = trigger.value?.getBoundingClientRect();
-  if (!rect) return;
-  const panelHeight =
-    panel.value?.offsetHeight ||
-    Math.min(props.options.length * 32 + 10, 320, window.innerHeight - 24);
-  const maxWidth = Math.max(0, window.innerWidth - 16);
-  const width = Math.min(Math.max(rect.width, PANEL_MIN_WIDTH), maxWidth);
-  const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
-  const below = rect.bottom + 6;
-  const above = rect.top - panelHeight - 6;
-  const top =
-    below + panelHeight > window.innerHeight - 8 && above >= 8
-      ? above
-      : below;
-  panelStyle.value = {
-    left: `${left}px`,
-    top: `${Math.max(8, Math.min(top, window.innerHeight - panelHeight - 8))}px`,
-    width: `${width}px`,
-  };
 }
 
 async function show() {

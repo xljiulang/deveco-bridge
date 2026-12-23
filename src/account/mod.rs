@@ -1,5 +1,6 @@
 mod manager;
 mod model;
+mod session;
 mod store;
 
 pub use manager::{AccountManager, IssuedAccessToken};

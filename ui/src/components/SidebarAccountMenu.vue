@@ -10,32 +10,20 @@ import {
 } from "@lucide/vue";
 import { nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import type { DesktopApp } from "../composables/useDesktopApp";
+import { useFloatingPanel } from "../composables/useFloatingPanel";
 
 const props = defineProps<{ app: DesktopApp }>();
 const open = ref(false);
 const trigger = ref<HTMLButtonElement | null>(null);
 const panel = ref<HTMLElement | null>(null);
-const panelStyle = ref<Record<string, string>>({});
-
-async function positionPanel() {
-  const rect = trigger.value?.getBoundingClientRect();
-  if (!rect) return;
-  await nextTick();
-  const width = Math.max(260, Math.min(320, window.innerWidth - 16));
-  const height = panel.value?.offsetHeight || 120;
-  const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
-  const above = rect.top - height - 8;
-  const below = rect.bottom + 8;
-  const top =
-    above >= 8
-      ? above
-      : Math.max(8, Math.min(below, window.innerHeight - height - 8));
-  panelStyle.value = {
-    left: `${left}px`,
-    top: `${top}px`,
-    width: `${width}px`,
-  };
-}
+const { style: panelStyle, position: positionPanel } = useFloatingPanel({
+  trigger,
+  panel,
+  preferredWidth: () => Math.max(260, Math.min(320, window.innerWidth - 16)),
+  estimateHeight: () => 120,
+  gap: 8,
+  preferAbove: true,
+});
 
 async function close(returnFocus = false) {
   if (!open.value) return;
@@ -52,7 +40,9 @@ async function toggle() {
     return;
   }
   open.value = true;
-  await positionPanel();
+  positionPanel();
+  await nextTick();
+  positionPanel();
   panel.value
     ?.querySelector<HTMLButtonElement>(
       ".saved-account-main:not(:disabled), .account-popover-actions button:not(:disabled)",
