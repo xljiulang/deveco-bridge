@@ -18,9 +18,9 @@ import {
   quotaPeriodLabel,
   usagePercent,
 } from "../format";
-import { injectAppContext } from "../stores/appContext";
+import { useSessionStore } from "../stores/domainStores";
 
-const app = injectAppContext();
+const app = useSessionStore();
 const percent = computed(() => usagePercent(app.quotaBucket));
 </script>
 

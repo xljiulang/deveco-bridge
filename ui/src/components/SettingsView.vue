@@ -3,9 +3,9 @@ import { CheckCircle2, Power, Save, ScrollText, Server } from "@lucide/vue";
 import { computed } from "vue";
 import SelectMenu from "./SelectMenu.vue";
 import { validatePort } from "../format";
-import { injectAppContext } from "../stores/appContext";
+import { useSessionStore } from "../stores/domainStores";
 
-const app = injectAppContext();
+const app = useSessionStore();
 const portError = computed(() =>
   validatePort(Number(app.settingsDraft.localPort)),
 );

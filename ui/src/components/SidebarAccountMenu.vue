@@ -10,9 +10,9 @@ import {
 } from "@lucide/vue";
 import { nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import { useFloatingPanel } from "../composables/useFloatingPanel";
-import { injectAppContext } from "../stores/appContext";
+import { useAccountStore } from "../stores/domainStores";
 
-const app = injectAppContext();
+const app = useAccountStore();
 const open = ref(false);
 const trigger = ref<HTMLButtonElement | null>(null);
 const panel = ref<HTMLElement | null>(null);

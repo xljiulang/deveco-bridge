@@ -5,13 +5,26 @@ import { injectAppContext } from "./appContext";
 export type SessionStore = Pick<
   DesktopApp,
   | "snapshot"
+  | "accountConnected"
   | "ready"
+  | "gatewayListening"
   | "baseUrl"
+  | "statusLabel"
   | "settingsDraft"
   | "settingsDirty"
   | "httpLogOptions"
   | "busy"
+  | "models"
+  | "quotaBucket"
+  | "quotaLoading"
+  | "refreshQuotaNow"
   | "save"
+  | "toggleGateway"
+  | "updateModels"
+  | "copiedKey"
+  | "copyValue"
+  | "login"
+  | "cancelLogin"
   | "openProjectHome"
 >;
 export type AccountStore = Pick<
@@ -19,16 +32,20 @@ export type AccountStore = Pick<
   | "accounts"
   | "accountConnected"
   | "accountBusy"
+  | "busy"
+  | "snapshot"
   | "statusLabel"
   | "login"
   | "cancelLogin"
   | "switchAccount"
   | "signOut"
+  | "requestRemoveAccount"
 >;
 export type LogsStore = Pick<
   DesktopApp,
   | "logMode"
   | "logFilter"
+  | "logLevelOptions"
   | "logs"
   | "httpTraces"
   | "filteredLogs"
@@ -37,6 +54,9 @@ export type LogsStore = Pick<
   | "loadLogs"
   | "loadHttpTraces"
   | "openLogs"
+  | "openTrace"
+  | "showLogsFolder"
+  | "snapshot"
 >;
 export type QuotaStore = Pick<
   DesktopApp,

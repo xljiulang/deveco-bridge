@@ -9,9 +9,9 @@ import {
 } from "@lucide/vue";
 import SelectMenu from "./SelectMenu.vue";
 import { formatBytes, formatLocalTimestamp } from "../format";
-import { injectAppContext } from "../stores/appContext";
+import { useLogsStore } from "../stores/domainStores";
 
-const app = injectAppContext();
+const app = useLogsStore();
 </script>
 
 <template>
