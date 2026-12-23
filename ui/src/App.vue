@@ -7,17 +7,16 @@ import ConnectView from "./components/ConnectView.vue";
 import SettingsView from "./components/SettingsView.vue";
 import LogsView from "./components/LogsView.vue";
 import AboutView from "./components/AboutView.vue";
-import { useAppComposition } from "./stores/appComposition";
-import { createDomainStores, provideDomainStores } from "./stores/domainStores";
+import { createAppStores } from "./stores/createAppStores";
+import { provideDomainStores } from "./stores/domainStores";
 
-const app = useAppComposition();
-const stores = createDomainStores(app);
+const stores = createAppStores();
 provideDomainStores(stores);
 const ui = stores.ui;
 </script>
 
 <template>
-  <AppContextMenu @error="app.reportError" />
+  <AppContextMenu @error="ui.reportError" />
   <div
     class="shell"
     :inert="Boolean(ui.pendingRemoval)"

@@ -30,8 +30,14 @@ const mocks = vi.hoisted(() => ({
   },
 }));
 
-vi.mock("./stores/appComposition", () => ({
-  useAppComposition: () => mocks.app,
+vi.mock("./stores/createAppStores", () => ({
+  createAppStores: () => ({
+    ui: mocks.app,
+    session: mocks.app,
+    account: mocks.app,
+    logs: mocks.app,
+    quota: mocks.app,
+  }),
 }));
 
 import App from "./App.vue";
