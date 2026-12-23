@@ -8,10 +8,21 @@ import {
   ScrollText,
 } from "@lucide/vue";
 import SelectMenu from "./SelectMenu.vue";
+import { computed } from "vue";
 import { formatBytes, formatLocalTimestamp } from "../format";
 import { useLogsStore } from "../stores/domainStores";
 
 const app = useLogsStore();
+const runtimeStatus = computed(
+  () =>
+    app.runtimeLogsState?.status ??
+    (app.filteredLogs.length > 0 ? "success" : "idle"),
+);
+const httpStatus = computed(
+  () =>
+    app.httpTracesState?.status ??
+    (app.httpTraces.length > 0 ? "success" : "idle"),
+);
 </script>
 
 <template>
@@ -77,8 +88,8 @@ const app = useLogsStore();
     <div v-if="app.logMode === 'runtime'" class="log-list">
       <div v-if="app.filteredLogs.length === 0" class="empty-state">
         <ScrollText :size="28" aria-hidden="true" />
-        <strong>暂无日志</strong>
-        <span>应用运行信息会显示在这里。</span>
+        <strong>{{ runtimeStatus === "loading" ? "正在加载日志…" : runtimeStatus === "error" ? "日志加载失败" : "暂无日志" }}</strong>
+        <span>{{ runtimeStatus === "error" ? (app.runtimeLogsState?.error ?? "请点击刷新重试。") : runtimeStatus === "loading" ? "正在读取运行日志。" : "应用运行信息会显示在这里。" }}</span>
       </div>
       <div v-if="app.filteredLogs.length > 0" class="log-header" aria-hidden="true">
         <span>时间</span>
@@ -109,8 +120,8 @@ const app = useLogsStore();
       <div class="http-log-list">
         <div v-if="app.httpTraces.length === 0" class="empty-state">
           <ScrollText :size="28" aria-hidden="true" />
-          <strong>暂无 HTTP 记录</strong>
-          <span>请求发往上游并收到响应后，会写入一对报文文件。</span>
+          <strong>{{ httpStatus === "loading" ? "正在加载 HTTP 记录…" : httpStatus === "error" ? "HTTP 记录加载失败" : "暂无 HTTP 记录" }}</strong>
+          <span>{{ httpStatus === "error" ? (app.httpTracesState?.error ?? "请点击刷新重试。") : httpStatus === "loading" ? "正在读取 HTTP Trace。" : "请求发往上游并收到响应后，会写入一对报文文件。" }}</span>
         </div>
         <div v-if="app.httpTraces.length > 0" class="http-log-header" aria-hidden="true">
           <span>请求</span>

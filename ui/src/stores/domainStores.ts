@@ -16,6 +16,7 @@ export type SessionStore = Pick<
   | "models"
   | "quotaBucket"
   | "quotaLoading"
+  | "quotaState"
   | "refreshQuotaNow"
   | "save"
   | "toggleGateway"
@@ -79,12 +80,50 @@ export const DOMAIN_KEYS = {
   ui: "devecoBridgeUiStore",
 } as const;
 
+function sliceStore<T extends object>(
+  app: DesktopApp,
+  keys: readonly (keyof T)[],
+): T {
+  const store: Record<PropertyKey, unknown> = {};
+  for (const key of keys) {
+    Object.defineProperty(store, key, {
+      enumerable: true,
+      get: () => (app as unknown as Record<PropertyKey, unknown>)[key as PropertyKey],
+    });
+  }
+  return store as T;
+}
+
+const SESSION_FIELDS: (keyof SessionStore)[] = [
+  "snapshot", "accountConnected", "ready", "gatewayListening", "baseUrl",
+  "statusLabel", "settingsDraft", "settingsDirty", "httpLogOptions", "busy",
+  "models", "quotaBucket", "quotaLoading", "quotaState", "refreshQuotaNow", "save",
+  "toggleGateway", "updateModels", "copiedKey", "copyValue", "login",
+  "cancelLogin", "openProjectHome",
+];
+const ACCOUNT_FIELDS: (keyof AccountStore)[] = [
+  "accounts", "accountConnected", "accountBusy", "busy", "snapshot",
+  "statusLabel", "login", "cancelLogin", "switchAccount", "signOut",
+  "requestRemoveAccount",
+];
+const LOGS_FIELDS: (keyof LogsStore)[] = [
+  "logMode", "logFilter", "logLevelOptions", "logs", "httpTraces",
+  "filteredLogs", "runtimeLogsState", "httpTracesState", "loadLogs",
+  "loadHttpTraces", "openLogs", "openTrace", "showLogsFolder", "snapshot",
+];
+const QUOTA_FIELDS: (keyof QuotaStore)[] = [
+  "quotaBucket", "quotaLoading", "quotaState", "refreshQuotaNow",
+];
+const UI_FIELDS: (keyof UiStore)[] = [
+  "tab", "openConnect", "openSettings", "openLogs", "openAbout", "reportError",
+];
+
 export function provideDomainStores(app: DesktopApp) {
-  provide(DOMAIN_KEYS.session, app as SessionStore);
-  provide(DOMAIN_KEYS.account, app as AccountStore);
-  provide(DOMAIN_KEYS.logs, app as LogsStore);
-  provide(DOMAIN_KEYS.quota, app as QuotaStore);
-  provide(DOMAIN_KEYS.ui, app as UiStore);
+  provide(DOMAIN_KEYS.session, sliceStore<SessionStore>(app, SESSION_FIELDS));
+  provide(DOMAIN_KEYS.account, sliceStore<AccountStore>(app, ACCOUNT_FIELDS));
+  provide(DOMAIN_KEYS.logs, sliceStore<LogsStore>(app, LOGS_FIELDS));
+  provide(DOMAIN_KEYS.quota, sliceStore<QuotaStore>(app, QUOTA_FIELDS));
+  provide(DOMAIN_KEYS.ui, sliceStore<UiStore>(app, UI_FIELDS));
 }
 
 function injectStore<T>(key: string): T {

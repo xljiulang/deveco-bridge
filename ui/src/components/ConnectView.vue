@@ -22,6 +22,9 @@ import { useSessionStore } from "../stores/domainStores";
 
 const app = useSessionStore();
 const percent = computed(() => usagePercent(app.quotaBucket));
+const quotaStatus = computed(
+  () => app.quotaState?.status ?? (app.quotaLoading ? "loading" : "idle"),
+);
 </script>
 
 <template>
@@ -108,27 +111,29 @@ const percent = computed(() => usagePercent(app.quotaBucket));
           <div v-else class="quota quota-empty" :aria-busy="app.quotaLoading">
             <div class="usage-summary">
               <span>共享额度</span>
-              <span class="quota-status">{{ app.quotaLoading ? "读取中" : "未读取" }}</span>
+              <span class="quota-status">{{ quotaStatus === "loading" ? "读取中" : quotaStatus === "error" ? "读取失败" : "未读取" }}</span>
             </div>
             <p class="quota-empty-title">
-              {{ app.quotaLoading ? "正在读取额度…" : "尚未读取额度信息" }}
+              {{ quotaStatus === "loading" ? "正在读取额度…" : quotaStatus === "error" ? "额度读取失败" : "尚未读取额度信息" }}
             </p>
             <small>
               {{
-                app.quotaLoading
+                quotaStatus === "loading"
                   ? "请稍候，完成后会自动显示可用额度。"
-                  : "登录后会自动读取，也可以手动重新读取。"
+                  : quotaStatus === "error"
+                    ? (app.quotaState?.error ?? "请稍后重新读取。")
+                    : "登录后会自动读取，也可以手动重新读取。"
               }}
             </small>
             <button
               type="button"
               class="secondary compact quota-refresh"
-              :disabled="app.quotaLoading || app.busy"
+              :disabled="quotaStatus === 'loading' || app.busy"
               @click="app.refreshQuotaNow"
             >
-              <LoaderCircle v-if="app.quotaLoading" class="spin" :size="14" />
+              <LoaderCircle v-if="quotaStatus === 'loading'" class="spin" :size="14" />
               <RefreshCw v-else :size="14" />
-              {{ app.quotaLoading ? "读取中…" : "重新读取额度" }}
+              {{ quotaStatus === "loading" ? "读取中…" : "重新读取额度" }}
             </button>
           </div>
 
