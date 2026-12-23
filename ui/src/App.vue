@@ -8,11 +8,9 @@ import SettingsView from "./components/SettingsView.vue";
 import LogsView from "./components/LogsView.vue";
 import AboutView from "./components/AboutView.vue";
 import { useDesktopApp } from "./composables/useDesktopApp";
-import { provideAppContext } from "./stores/appContext";
 import { provideDomainStores } from "./stores/domainStores";
 
 const app = useDesktopApp();
-provideAppContext(app);
 provideDomainStores(app);
 </script>
 

@@ -1,5 +1,5 @@
 import { mount } from "@vue/test-utils";
-import { APP_CONTEXT_KEY } from "./stores/appContext";
+import { DOMAIN_KEYS } from "./stores/domainStores";
 
 export function mountWithApp(
   component: any,
@@ -12,7 +12,11 @@ export function mountWithApp(
       ...options.global,
       provide: {
         ...(options.global?.provide ?? {}),
-        [APP_CONTEXT_KEY]: app,
+        [DOMAIN_KEYS.session]: app,
+        [DOMAIN_KEYS.account]: app,
+        [DOMAIN_KEYS.logs]: app,
+        [DOMAIN_KEYS.quota]: app,
+        [DOMAIN_KEYS.ui]: app,
       },
     },
   } as any);
@@ -32,7 +36,11 @@ export function mountWithAppProps(
       ...options.global,
       provide: {
         ...(options.global?.provide ?? {}),
-        [APP_CONTEXT_KEY]: providedApp,
+        [DOMAIN_KEYS.session]: providedApp,
+        [DOMAIN_KEYS.account]: providedApp,
+        [DOMAIN_KEYS.logs]: providedApp,
+        [DOMAIN_KEYS.quota]: providedApp,
+        [DOMAIN_KEYS.ui]: providedApp,
       },
     },
   } as any);

@@ -1,6 +1,5 @@
 import { inject, provide } from "vue";
 import type { DesktopApp } from "../composables/useDesktopApp";
-import { injectAppContext } from "./appContext";
 
 export type SessionStore = Pick<
   DesktopApp,
@@ -72,26 +71,32 @@ export type UiStore = Pick<
   | "reportError"
 >;
 
-const SESSION_KEY = "devecoBridgeSessionStore";
-const ACCOUNT_KEY = "devecoBridgeAccountStore";
-const LOGS_KEY = "devecoBridgeLogsStore";
-const QUOTA_KEY = "devecoBridgeQuotaStore";
-const UI_KEY = "devecoBridgeUiStore";
+export const DOMAIN_KEYS = {
+  session: "devecoBridgeSessionStore",
+  account: "devecoBridgeAccountStore",
+  logs: "devecoBridgeLogsStore",
+  quota: "devecoBridgeQuotaStore",
+  ui: "devecoBridgeUiStore",
+} as const;
 
 export function provideDomainStores(app: DesktopApp) {
-  provide(SESSION_KEY, app as SessionStore);
-  provide(ACCOUNT_KEY, app as AccountStore);
-  provide(LOGS_KEY, app as LogsStore);
-  provide(QUOTA_KEY, app as QuotaStore);
-  provide(UI_KEY, app as UiStore);
+  provide(DOMAIN_KEYS.session, app as SessionStore);
+  provide(DOMAIN_KEYS.account, app as AccountStore);
+  provide(DOMAIN_KEYS.logs, app as LogsStore);
+  provide(DOMAIN_KEYS.quota, app as QuotaStore);
+  provide(DOMAIN_KEYS.ui, app as UiStore);
 }
 
 function injectStore<T>(key: string): T {
-  return inject<T | null>(key, null) ?? (injectAppContext() as unknown as T);
+  const store = inject<T | null>(key, null);
+  if (!store) {
+    throw new Error(`DevEco Bridge domain store is unavailable: ${key}`);
+  }
+  return store;
 }
 
-export const useSessionStore = () => injectStore<SessionStore>(SESSION_KEY);
-export const useAccountStore = () => injectStore<AccountStore>(ACCOUNT_KEY);
-export const useLogsStore = () => injectStore<LogsStore>(LOGS_KEY);
-export const useQuotaStore = () => injectStore<QuotaStore>(QUOTA_KEY);
-export const useUiStore = () => injectStore<UiStore>(UI_KEY);
+export const useSessionStore = () => injectStore<SessionStore>(DOMAIN_KEYS.session);
+export const useAccountStore = () => injectStore<AccountStore>(DOMAIN_KEYS.account);
+export const useLogsStore = () => injectStore<LogsStore>(DOMAIN_KEYS.logs);
+export const useQuotaStore = () => injectStore<QuotaStore>(DOMAIN_KEYS.quota);
+export const useUiStore = () => injectStore<UiStore>(DOMAIN_KEYS.ui);
