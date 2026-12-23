@@ -146,14 +146,8 @@ button.ghost:hover:not(:disabled) { border-color: var(--line); background: var(-
   overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius);
   background: rgba(9,13,18,.76);
 }
-.log-header {
-  display: grid; grid-template-columns: 152px 54px minmax(0, 1fr);
-  gap: 12px; align-items: center; padding: 8px 14px;
-  border-bottom: 1px solid var(--line); background: rgba(255,255,255,.025);
-  color: var(--muted); font-size: 12px; font-weight: 700;
-}
 .log-row {
-  display: grid; grid-template-columns: 152px 54px minmax(0, 1fr);
+  display: grid; grid-template-columns: 126px 54px minmax(0, 1fr);
   gap: 12px; align-items: baseline; padding: 10px 14px;
   border-bottom: 1px solid var(--line-soft);
   font-family: "Cascadia Code", "JetBrains Mono", Consolas, monospace; font-size: 12px;

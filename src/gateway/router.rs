@@ -1,5 +1,5 @@
 use super::state::GatewayState;
-use super::{responses, GatewayError};
+use super::{request_log::RequestLog, responses, GatewayError};
 use crate::deveco_api::ModelSummary;
 use axum::body::{to_bytes, Body};
 use axum::extract::{Path, State};
@@ -9,6 +9,7 @@ use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{json, Value};
+use std::sync::Arc;
 
 const BODY_LIMIT: usize = 64 * 1024 * 1024;
 
@@ -127,6 +128,7 @@ async fn handle_chat_inner(
     headers: HeaderMap,
     body: Body,
 ) -> Result<Response<Body>, GatewayError> {
+    let mut request_log = RequestLog::new(Arc::clone(&state.logger), "chat");
     let bytes = read_body(body).await?;
     let mut request: Value =
         serde_json::from_slice(&bytes).map_err(|error| GatewayError::InvalidRequest {
@@ -134,17 +136,19 @@ async fn handle_chat_inner(
             message: error.to_string(),
         })?;
     let model = request_model(&request)?;
-    validate_model(&state, &model).await?;
     let downstream_stream = request
         .get("stream")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    request_log.identify(&model, downstream_stream);
+    validate_model(&state, &model).await?;
     normalize_chat_roles(&mut request);
     request["stream"] = Value::Bool(true);
+    request_log.announce();
     let session = optional_header(&headers, "x-deveco-session")
         .or_else(|| optional_header(&headers, "x-session-affinity"));
     let upstream = state
-        .send_chat(&request, session.as_deref(), "chat")
+        .send_chat(&request, session.as_deref(), "chat", request_log)
         .await?;
     if downstream_stream {
         Ok(upstream.passthrough())

@@ -98,11 +98,6 @@ const activeLogsPath = computed(() =>
         <span>{{ runtimeStatus === "error" ? (logs.runtimeLogsState.error ?? "请点击刷新重试。") : runtimeStatus === "loading" ? "正在读取运行日志。" : "应用运行信息会显示在这里。" }}</span>
       </div>
       <template v-else>
-        <div class="log-header" aria-hidden="true">
-          <span>时间</span>
-          <span>级别</span>
-          <span>消息</span>
-        </div>
         <div
           v-for="(entry, index) in logs.filteredLogs"
           :key="`${entry.time}-${index}`"

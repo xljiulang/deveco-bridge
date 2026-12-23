@@ -91,7 +91,7 @@ describe("logsStore", () => {
     stores.logs.stop();
   });
 
-  it("polls only the active dataset while the logs page is visible and active", async () => {
+  it("polls runtime logs every five seconds while the logs page is active", async () => {
     vi.useFakeTimers();
     const stores = createTestStores();
     stores.ui.openLogs();
@@ -99,25 +99,65 @@ describe("logsStore", () => {
     await flushPromises();
     vi.clearAllMocks();
 
-    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.advanceTimersByTimeAsync(5_000);
     expect(mocks.getLogs).toHaveBeenCalledOnce();
     expect(mocks.listHttpTraces).not.toHaveBeenCalled();
 
+    stores.ui.openSettings();
+    vi.clearAllMocks();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(mocks.getLogs).not.toHaveBeenCalled();
+    stores.logs.stop();
+  });
+
+  it("polls HTTP traces every thirty seconds and stops while hidden or stopped", async () => {
+    vi.useFakeTimers();
+    const stores = createTestStores();
+    stores.ui.openLogs();
+    stores.logs.start();
+    await flushPromises();
     stores.logs.logMode = "http";
+    vi.clearAllMocks();
+
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(mocks.listHttpTraces).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(mocks.listHttpTraces).toHaveBeenCalledOnce();
+
     Object.defineProperty(document, "visibilityState", {
       configurable: true,
       value: "hidden",
     });
     await vi.advanceTimersByTimeAsync(30_000);
-    expect(mocks.listHttpTraces).not.toHaveBeenCalled();
+    expect(mocks.listHttpTraces).toHaveBeenCalledOnce();
 
     Object.defineProperty(document, "visibilityState", {
       configurable: true,
       value: "visible",
     });
     await vi.advanceTimersByTimeAsync(30_000);
-    expect(mocks.listHttpTraces).toHaveBeenCalledOnce();
+    expect(mocks.listHttpTraces).toHaveBeenCalledTimes(2);
+
     stores.logs.stop();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(mocks.listHttpTraces).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not overlap log requests while one is still loading", async () => {
+    let resolveLogs!: (entries: never[]) => void;
+    const stores = createTestStores();
+    mocks.getLogs.mockImplementationOnce(
+      () =>
+        new Promise<never[]>((resolve) => {
+          resolveLogs = resolve;
+        }),
+    );
+
+    const first = stores.logs.loadLogs();
+    const second = stores.logs.loadLogs();
+    expect(mocks.getLogs).toHaveBeenCalledOnce();
+    resolveLogs([]);
+    await Promise.all([first, second]);
   });
 
   it("clears the corresponding source error when traces load successfully", async () => {

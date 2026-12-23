@@ -1,3 +1,4 @@
+use super::request_log::RequestLog;
 use super::state::GatewayState;
 use super::GatewayError;
 use crate::deveco_api::{DevEcoApiError, CHAT_PATH};
@@ -88,6 +89,7 @@ impl GatewayState {
         request: &Value,
         session: Option<&str>,
         protocol: &str,
+        mut request_log: RequestLog,
     ) -> Result<UpstreamResponse, GatewayError> {
         let mut issued = self.ensure_token().await?;
         let model = request
@@ -118,6 +120,7 @@ impl GatewayState {
                     status.as_u16(),
                     &request_body,
                     response.headers(),
+                    Some(request_log),
                 );
                 return Ok(UpstreamResponse {
                     response,
@@ -143,7 +146,14 @@ impl GatewayState {
                 self.logger
                     .log("warn", "华为登录已失效：刷新后的访问令牌仍被上游拒绝");
             }
-            self.record_failed_trace(protocol, &request_body, status_code, &content_type, &body);
+            self.record_failed_trace(
+                protocol,
+                &request_body,
+                status_code,
+                &content_type,
+                &body,
+                request_log,
+            );
             if matches!(error, DevEcoApiError::Remote { status: 200, .. }) {
                 self.logger.log(
                     "warn",
@@ -166,6 +176,7 @@ impl GatewayState {
             );
             return Err(GatewayError::Api(error).with_retry_after(retry_after.as_ref()));
         }
+        request_log.finish(None, "failed");
         Err(GatewayError::Api(DevEcoApiError::InvalidToken))
     }
 
@@ -255,10 +266,13 @@ impl GatewayState {
         requested_model: &str,
     ) -> Result<Value, GatewayError> {
         let (response, _, trace) = upstream.into_inner();
-        let work = aggregate_response(response, requested_model.to_string(), trace);
-        tokio::time::timeout(self.non_stream_timeout, work)
-            .await
-            .map_err(|_| GatewayError::Api(DevEcoApiError::Network("聚合响应超时".to_string())))?
+        aggregate_response(
+            response,
+            requested_model.to_string(),
+            trace,
+            self.non_stream_timeout,
+        )
+        .await
     }
 
     fn trace_collector(
@@ -267,6 +281,7 @@ impl GatewayState {
         status: u16,
         request_body: &[u8],
         response_headers: &reqwest::header::HeaderMap,
+        request_log: Option<RequestLog>,
     ) -> TraceCollector {
         let request_headers = BTreeMap::from([
             ("content-type".to_string(), "application/json".to_string()),
@@ -302,6 +317,7 @@ impl GatewayState {
             tail: VecDeque::new(),
             response_total: 0,
             truncated: false,
+            request_log,
         }
     }
 
@@ -312,12 +328,14 @@ impl GatewayState {
         status: u16,
         content_type: &str,
         body: &str,
+        request_log: RequestLog,
     ) {
         let mut headers = reqwest::header::HeaderMap::new();
         if let Ok(value) = reqwest::header::HeaderValue::from_str(content_type) {
             headers.insert(reqwest::header::CONTENT_TYPE, value);
         }
-        let mut trace = self.trace_collector(protocol, status, request_body, &headers);
+        let mut trace =
+            self.trace_collector(protocol, status, request_body, &headers, Some(request_log));
         trace.append(body.as_bytes());
         trace.finish("failed");
     }
@@ -327,12 +345,25 @@ pub async fn aggregate_response(
     response: reqwest::Response,
     requested_model: String,
     mut trace: Option<TraceCollector>,
+    timeout: Duration,
 ) -> Result<Value, GatewayError> {
     let mut chunks = response.bytes_stream();
     let mut buffer = Vec::new();
     let mut total = 0usize;
     let mut accumulator = openai_compat::chat::ChatCompletionAccumulator::default();
-    while let Some(chunk) = chunks.next().await {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        let next = tokio::time::timeout_at(deadline, chunks.next())
+            .await
+            .map_err(|_| {
+                if let Some(trace) = trace.as_mut() {
+                    trace.finish("failed");
+                }
+                GatewayError::Api(DevEcoApiError::Network("聚合响应超时".to_string()))
+            })?;
+        let Some(chunk) = next else {
+            break;
+        };
         let chunk = match chunk {
             Ok(chunk) => chunk,
             Err(error) => {
@@ -426,6 +457,7 @@ pub struct TraceCollector {
     tail: VecDeque<u8>,
     response_total: u64,
     truncated: bool,
+    request_log: Option<RequestLog>,
 }
 
 impl TraceCollector {
@@ -471,12 +503,16 @@ impl TraceCollector {
         }
         self.record.result = result.to_string();
         self.record.elapsed_ms = self.started.elapsed().as_millis() as u64;
+        let status = self.record.status;
         let policy = if self.policy {
             HttpLogFilter::All
         } else {
             HttpLogFilter::Abnormal
         };
         let _ = self.store.record(&self.record, policy);
+        if let Some(mut request_log) = self.request_log.take() {
+            request_log.finish(Some(status), result);
+        }
     }
 }
 
@@ -516,6 +552,8 @@ fn upstream_retry_delay(retry_index: usize) -> Duration {
 mod tests {
     use super::*;
     use crate::http_trace::HttpTraceRecord;
+    use crate::logging::Logger;
+    use std::sync::Arc;
 
     fn collector(store: HttpTraceStore, policy: bool) -> TraceCollector {
         TraceCollector {
@@ -544,6 +582,7 @@ mod tests {
             tail: VecDeque::new(),
             response_total: 0,
             truncated: false,
+            request_log: None,
         }
     }
 
@@ -563,5 +602,55 @@ mod tests {
         let response = std::fs::read_to_string(paths.response).unwrap();
         assert!(response.contains("[trace truncated]"));
         assert!(response.contains("bbbb"));
+    }
+
+    #[test]
+    fn trace_collector_finishes_request_log_with_stream_error() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = HttpTraceStore::new(temp.path());
+        let logger = Arc::new(Logger::new(10));
+        let mut request_log = RequestLog::new(Arc::clone(&logger), "chat");
+        request_log.identify("GLM-5.3", true);
+        request_log.announce();
+        let mut trace = collector(store, false);
+        trace.request_log = Some(request_log);
+
+        trace.finish("stream_error");
+
+        let messages = logger
+            .recent(10)
+            .into_iter()
+            .map(|entry| entry.message)
+            .filter(|message| message.starts_with("gateway request "))
+            .collect::<Vec<_>>();
+        assert_eq!(messages.len(), 2);
+        assert!(messages[1].starts_with(
+            "gateway request failed; protocol=chat model=GLM-5.3 stream=true status=500 result=stream_error"
+        ));
+    }
+
+    #[test]
+    fn dropping_trace_collector_logs_client_disconnect() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = HttpTraceStore::new(temp.path());
+        let logger = Arc::new(Logger::new(10));
+        let mut request_log = RequestLog::new(Arc::clone(&logger), "responses");
+        request_log.identify("GLM-5.3", false);
+        request_log.announce();
+        let mut trace = collector(store, false);
+        trace.request_log = Some(request_log);
+
+        drop(trace);
+
+        let messages = logger
+            .recent(10)
+            .into_iter()
+            .map(|entry| entry.message)
+            .filter(|message| message.starts_with("gateway request "))
+            .collect::<Vec<_>>();
+        assert_eq!(messages.len(), 2);
+        assert!(messages[1].starts_with(
+            "gateway request interrupted; protocol=responses model=GLM-5.3 stream=false status=500 result=client_disconnected"
+        ));
     }
 }

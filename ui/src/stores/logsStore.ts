@@ -21,6 +21,7 @@ export function createLogsStore(ui: UiStore, session: SessionStore) {
     { value: "error", label: "Error" },
   ];
   let logTimer: number | undefined;
+  let traceTimer: number | undefined;
   let stopTabWatch: WatchStopHandle | undefined;
 
   async function loadAll() {
@@ -53,9 +54,21 @@ export function createLogsStore(ui: UiStore, session: SessionStore) {
       { immediate: true },
     );
     logTimer = window.setInterval(() => {
-      if (document.visibilityState === "visible" && ui.tab === "logs") {
-        if (data.logMode.value === "runtime") void data.loadLogs();
-        else void data.loadHttpTraces();
+      if (
+        document.visibilityState === "visible" &&
+        ui.tab === "logs" &&
+        data.logMode.value === "runtime"
+      ) {
+        void data.loadLogs();
+      }
+    }, 5_000);
+    traceTimer = window.setInterval(() => {
+      if (
+        document.visibilityState === "visible" &&
+        ui.tab === "logs" &&
+        data.logMode.value === "http"
+      ) {
+        void data.loadHttpTraces();
       }
     }, 30_000);
   }
@@ -65,6 +78,8 @@ export function createLogsStore(ui: UiStore, session: SessionStore) {
     stopTabWatch = undefined;
     if (logTimer !== undefined) window.clearInterval(logTimer);
     logTimer = undefined;
+    if (traceTimer !== undefined) window.clearInterval(traceTimer);
+    traceTimer = undefined;
   }
 
   async function reloadForState() {

@@ -41,6 +41,11 @@ fn sse_empty_legacy_function_call() -> String {
 }
 
 async fn start_gateway() -> (MockServer, GatewayHandle, String) {
+    let (upstream, gateway, base, _) = start_gateway_with_logger().await;
+    (upstream, gateway, base)
+}
+
+async fn start_gateway_with_logger() -> (MockServer, GatewayHandle, String, Arc<Logger>) {
     let upstream = MockServer::start().await;
     let temp = tempfile::tempdir().unwrap();
     let accounts = Arc::new(AccountService::with_store(AccountStore::new(
@@ -57,6 +62,7 @@ async fn start_gateway() -> (MockServer, GatewayHandle, String) {
             is_real_name: true,
         })
         .unwrap();
+    let logger = Arc::new(Logger::new(50));
     let gateway = GatewayHandle::start(
         accounts,
         DevEcoClient::with_base_url(upstream.uri()),
@@ -65,17 +71,26 @@ async fn start_gateway() -> (MockServer, GatewayHandle, String) {
             port: 0,
             ..GatewayConfig::default()
         },
-        Arc::new(Logger::new(50)),
+        Arc::clone(&logger),
     )
     .await
     .unwrap();
     let base = format!("http://127.0.0.1:{}/v1", gateway.port());
-    (upstream, gateway, base)
+    (upstream, gateway, base, logger)
+}
+
+fn request_log_messages(logger: &Logger) -> Vec<String> {
+    logger
+        .recent(200)
+        .into_iter()
+        .filter(|entry| entry.message.starts_with("gateway request "))
+        .map(|entry| entry.message)
+        .collect()
 }
 
 #[tokio::test]
 async fn models_endpoint_is_public_and_lists_catalog() {
-    let (_upstream, gateway, base) = start_gateway().await;
+    let (_upstream, gateway, base, logger) = start_gateway_with_logger().await;
     let response = reqwest::get(format!("{base}/models")).await.unwrap();
     let status = response.status();
     let response_text = response.text().await.unwrap();
@@ -83,6 +98,7 @@ async fn models_endpoint_is_public_and_lists_catalog() {
     let body: Value = serde_json::from_str(&response_text).unwrap();
     assert_eq!(body["object"], "list");
     assert_eq!(body["data"][0]["id"], "DeepSeek-V4.1-Flash-1017");
+    assert!(request_log_messages(&logger).is_empty());
     gateway.stop().await;
 }
 
@@ -160,6 +176,86 @@ async fn streaming_chat_preserves_sse() {
     let body = response.text().await.unwrap();
     assert!(body.contains("\"content\":\"OK\""));
     assert!(body.contains("[DONE]"));
+    gateway.stop().await;
+}
+
+#[tokio::test]
+async fn streaming_chat_logs_one_start_and_completion_without_prompt_content() {
+    let (upstream, gateway, base, logger) = start_gateway_with_logger().await;
+    Mock::given(method("POST"))
+        .and(path("/sse/codeGenie/maas/v2/chat/completions"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(sse_text().into_bytes(), "text/event-stream"),
+        )
+        .mount(&upstream)
+        .await;
+
+    let response = reqwest::Client::new()
+        .post(format!("{base}/chat/completions"))
+        .header("x-deveco-session", "private-session-marker")
+        .json(&json!({
+            "model": "DeepSeek-V4.1-Flash-1017",
+            "stream": true,
+            "messages": [{"role":"user","content":"private prompt marker"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    let _ = response.text().await.unwrap();
+
+    let messages = request_log_messages(&logger);
+    assert_eq!(messages.len(), 2);
+    assert_eq!(
+        messages[0],
+        "gateway request started; protocol=chat model=DeepSeek-V4.1-Flash-1017 stream=true"
+    );
+    assert!(messages[1].starts_with(
+        "gateway request completed; protocol=chat model=DeepSeek-V4.1-Flash-1017 stream=true status=200 result=completed elapsed="
+    ));
+    assert!(messages
+        .iter()
+        .all(|message| !message.contains("private prompt marker")));
+    assert!(messages
+        .iter()
+        .all(|message| !message.contains("private-session-marker")));
+    gateway.stop().await;
+}
+
+#[tokio::test]
+async fn non_stream_responses_logs_protocol_and_completion() {
+    let (upstream, gateway, base, logger) = start_gateway_with_logger().await;
+    Mock::given(method("POST"))
+        .and(path("/sse/codeGenie/maas/v2/chat/completions"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(sse_text().into_bytes(), "text/event-stream"),
+        )
+        .mount(&upstream)
+        .await;
+
+    let response = reqwest::Client::new()
+        .post(format!("{base}/responses"))
+        .json(&json!({
+            "model": "DeepSeek-V4.1-Flash-1017",
+            "input": "responses private marker",
+            "stream": false
+        }))
+        .send()
+        .await
+        .unwrap();
+    let _ = response.text().await.unwrap();
+
+    let messages = request_log_messages(&logger);
+    assert_eq!(messages.len(), 2);
+    assert_eq!(
+        messages[0],
+        "gateway request started; protocol=responses model=DeepSeek-V4.1-Flash-1017 stream=false"
+    );
+    assert!(messages[1].starts_with(
+        "gateway request completed; protocol=responses model=DeepSeek-V4.1-Flash-1017 stream=false status=200 result=completed elapsed="
+    ));
+    assert!(messages
+        .iter()
+        .all(|message| !message.contains("responses private marker")));
     gateway.stop().await;
 }
 
@@ -657,7 +753,7 @@ async fn trace_all_policy_records_redacted_gateway_exchange() {
 
 #[tokio::test]
 async fn streaming_chat_retries_502_then_succeeds() {
-    let (upstream, gateway, base) = start_gateway().await;
+    let (upstream, gateway, base, logger) = start_gateway_with_logger().await;
     Mock::given(method("POST"))
         .and(path("/sse/codeGenie/maas/v2/chat/completions"))
         .respond_with(ResponseTemplate::new(502).set_body_json(json!({
@@ -688,6 +784,11 @@ async fn streaming_chat_retries_502_then_succeeds() {
     let body = response.text().await.unwrap();
     assert!(body.contains("\"content\":\"OK\""));
     assert_eq!(chat_post_count(&upstream).await, 2);
+    let request_logs = request_log_messages(&logger);
+    assert_eq!(request_logs.len(), 2);
+    assert!(request_logs[1].starts_with(
+        "gateway request completed; protocol=chat model=DeepSeek-V4.1-Flash-1017 stream=true status=200 result=completed elapsed="
+    ));
     gateway.stop().await;
 }
 
@@ -770,6 +871,90 @@ async fn chat_stops_after_three_retryable_statuses_and_preserves_error_contract(
     assert_eq!(body["request_id"], request_id);
     assert_eq!(body["error"]["retryable"], true);
     assert_eq!(chat_post_count(&upstream).await, 3);
+    gateway.stop().await;
+}
+
+#[tokio::test]
+async fn failed_chat_request_logs_one_terminal_failure() {
+    let (upstream, gateway, base, logger) = start_gateway_with_logger().await;
+    Mock::given(method("POST"))
+        .and(path("/sse/codeGenie/maas/v2/chat/completions"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+            "errorMsg": "bad upstream request"
+        })))
+        .mount(&upstream)
+        .await;
+
+    let response = reqwest::Client::new()
+        .post(format!("{base}/chat/completions"))
+        .json(&json!({
+            "model": "DeepSeek-V4.1-Flash-1017",
+            "stream": false,
+            "messages": [{"role":"user","content":"failed private marker"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 400);
+    let _ = response.text().await.unwrap();
+
+    let messages = request_log_messages(&logger);
+    assert_eq!(messages.len(), 2);
+    assert!(messages[1].starts_with(
+        "gateway request failed; protocol=chat model=DeepSeek-V4.1-Flash-1017 stream=false status=400 result=failed elapsed="
+    ));
+    assert!(messages
+        .iter()
+        .all(|message| !message.contains("failed private marker")));
+    gateway.stop().await;
+}
+
+#[tokio::test]
+async fn rejected_chat_request_logs_failure_without_request_content() {
+    let (_upstream, gateway, base, logger) = start_gateway_with_logger().await;
+    let response = reqwest::Client::new()
+        .post(format!("{base}/chat/completions"))
+        .json(&json!({
+            "model": "missing-model",
+            "stream": false,
+            "messages": [{"role":"user","content":"rejected private marker"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 404);
+    let _ = response.text().await.unwrap();
+
+    let messages = request_log_messages(&logger);
+    assert_eq!(messages.len(), 1);
+    assert!(messages[0].starts_with(
+        "gateway request failed; protocol=chat model=missing-model stream=false result=failed elapsed="
+    ));
+    assert!(messages
+        .iter()
+        .all(|message| !message.contains("rejected private marker")));
+    gateway.stop().await;
+}
+
+#[tokio::test]
+async fn invalid_chat_json_logs_failure_without_request_body() {
+    let (_upstream, gateway, base, logger) = start_gateway_with_logger().await;
+    let response = reqwest::Client::new()
+        .post(format!("{base}/chat/completions"))
+        .header("content-type", "application/json")
+        .body("{invalid-private-marker")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 400);
+    let _ = response.text().await.unwrap();
+
+    let messages = request_log_messages(&logger);
+    assert_eq!(messages.len(), 1);
+    assert!(messages[0].starts_with("gateway request failed; protocol=chat result=failed elapsed="));
+    assert!(messages
+        .iter()
+        .all(|message| !message.contains("invalid-private-marker")));
     gateway.stop().await;
 }
 

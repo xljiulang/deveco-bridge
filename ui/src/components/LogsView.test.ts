@@ -73,7 +73,8 @@ describe("LogsView", () => {
     expect(wrapper.text()).toContain("C:\\Users\\demo\\logs");
     expect(wrapper.text()).toContain("filtered only");
     expect(wrapper.get(".log-time").text()).toBe("2");
-    expect(wrapper.get(".log-header").text()).toContain("消息");
+    expect(wrapper.find(".log-header").exists()).toBe(false);
+    expect(wrapper.findAll(".log-row")).toHaveLength(1);
     expect(wrapper.text()).not.toContain("raw only");
 
     stores.logs.logFilter = "info";

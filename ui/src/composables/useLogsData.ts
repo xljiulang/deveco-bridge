@@ -43,6 +43,7 @@ export function useLogsData(options: {
   }));
 
   async function loadLogs() {
+    if (runtimeLogsStatus.value === "loading") return;
     runtimeLogsStatus.value = "loading";
     runtimeLogsError.value = null;
     try {
@@ -57,6 +58,7 @@ export function useLogsData(options: {
   }
 
   async function loadHttpTraces() {
+    if (httpTracesStatus.value === "loading") return;
     httpTracesStatus.value = "loading";
     httpTracesError.value = null;
     try {

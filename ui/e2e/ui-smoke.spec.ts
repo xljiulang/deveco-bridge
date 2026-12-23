@@ -277,6 +277,7 @@ test("settings select has a visible field shape and readable helper text", async
   expect(fontSizes.accountStatus).toBeGreaterThanOrEqual(12);
 
   await openTab(page, "日志");
+  await expect(page.locator(".log-row").first()).toBeVisible();
   const logFontSizes = await page.evaluate(() => {
     const size = (selector: string) =>
       Number.parseFloat(
@@ -284,11 +285,12 @@ test("settings select has a visible field shape and readable helper text", async
       );
     return {
       path: size(".code-path"),
-      header: size(".log-header"),
+      row: size(".log-row"),
     };
   });
   expect(logFontSizes.path).toBeGreaterThanOrEqual(12);
-  expect(logFontSizes.header).toBeGreaterThanOrEqual(12);
+  expect(logFontSizes.row).toBeGreaterThanOrEqual(12);
+  await expect(page.locator(".log-header")).toHaveCount(0);
 });
 
 test("log toolbar and path row keep stable geometry", async ({ page }) => {
@@ -349,6 +351,59 @@ test("log toolbar and path row keep stable geometry", async ({ page }) => {
     ).toBeLessThan(8);
     expect(geometry.path!.right).toBeLessThanOrEqual(geometry.folder!.left);
     expect(geometry.toolbar!.bottom).toBeLessThan(geometry.pathRow!.top + 1);
+  }
+});
+
+test("runtime log rows wrap long messages without horizontal overflow", async ({
+  page,
+}) => {
+  await installMock(page);
+  await page.addInitScript(() => {
+    const win = window as typeof window & {
+      __mock: { logs: Array<{ time: string; level: string; message: string }> };
+    };
+    win.__mock.logs = [
+      {
+        time: "2026-12-23T22:40:00+08:00",
+        level: "info",
+        message: `gateway request completed; protocol=chat model=GLM-5.3 stream=true status=200 result=completed elapsed=1840ms payload=${"x".repeat(600)}`,
+      },
+      ...win.__mock.logs,
+    ];
+  });
+  await page.goto("/");
+  await openTab(page, "日志");
+  await expect(
+    page.locator(".log-message", { hasText: "gateway request completed" }),
+  ).toBeVisible();
+  await expect(page.locator(".log-header")).toHaveCount(0);
+
+  for (const viewport of [
+    { width: 1040, height: 688 },
+    { width: 980, height: 600 },
+  ]) {
+    await page.setViewportSize(viewport);
+    await page.waitForTimeout(50);
+    const overflow = await page.evaluate(() => {
+      const list = document.querySelector<HTMLElement>(".log-list");
+      const rows = [
+        ...document.querySelectorAll<HTMLElement>(".log-row"),
+      ];
+      const message = [...document.querySelectorAll<HTMLElement>(".log-message")]
+        .find((element) =>
+          element.textContent?.includes("gateway request completed"),
+        );
+      return {
+        list: list ? list.scrollWidth - list.clientWidth : -1,
+        row: Math.max(
+          ...rows.map((row) => row.scrollWidth - row.clientWidth),
+        ),
+        messageHeight: message?.getBoundingClientRect().height ?? 0,
+      };
+    });
+    expect(overflow.list).toBeLessThanOrEqual(1);
+    expect(overflow.row).toBeLessThanOrEqual(1);
+    expect(overflow.messageHeight).toBeGreaterThan(40);
   }
 });
 

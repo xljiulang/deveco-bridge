@@ -1,3 +1,4 @@
+use super::request_log::RequestLog;
 use super::router::{
     normalize_chat_roles, optional_header, read_body, request_model, validate_model,
 };
@@ -14,6 +15,7 @@ use openai_compat::responses::{
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::pin::Pin;
+use std::sync::Arc;
 
 const MAX_STREAM_BYTES: usize = 64 * 1024 * 1024;
 
@@ -22,6 +24,7 @@ pub(super) async fn handle_responses(
     headers: axum::http::HeaderMap,
     body: Body,
 ) -> Result<Response<Body>, GatewayError> {
+    let mut request_log = RequestLog::new(Arc::clone(&state.logger), "responses");
     let bytes = read_body(body).await?;
     let request: Value =
         serde_json::from_slice(&bytes).map_err(|error| GatewayError::InvalidRequest {
@@ -29,11 +32,12 @@ pub(super) async fn handle_responses(
             message: error.to_string(),
         })?;
     let model = request_model(&request)?;
-    validate_model(&state, &model).await?;
     let downstream_stream = request
         .get("stream")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    request_log.identify(&model, downstream_stream);
+    validate_model(&state, &model).await?;
     let options = {
         let catalog = state.catalog.read().await;
         catalog
@@ -52,10 +56,11 @@ pub(super) async fn handle_responses(
     let mut chat = prepared.into_chat();
     normalize_chat_roles(&mut chat);
     chat["stream"] = Value::Bool(true);
+    request_log.announce();
     let session = optional_header(&headers, "x-deveco-session")
         .or_else(|| optional_header(&headers, "x-session-affinity"));
     let upstream = state
-        .send_chat(&chat, session.as_deref(), "responses")
+        .send_chat(&chat, session.as_deref(), "responses", request_log)
         .await?;
     if downstream_stream {
         Ok(responses_stream(upstream, model, shape))
