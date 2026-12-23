@@ -1,10 +1,8 @@
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from "vue";
+import { onBeforeUnmount, onMounted, reactive, ref } from "vue";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   activateAccount,
   cancelLogin as cancelLoginApi,
-  dismissError as dismissErrorApi,
-  getSnapshot,
   logout,
   openExternal,
   openHttpTrace,
@@ -16,15 +14,14 @@ import {
   startLogin,
   stopGateway,
 } from "../api";
-import { formatError, settingsEqual, validatePort } from "../format";
-import { useAppErrorState } from "./useAppErrorState";
+import { formatError, validatePort } from "../format";
 import { useLogsData } from "./useLogsData";
 import { useNoticeState } from "./useNoticeState";
 import { useQuotaState } from "./useQuotaState";
+import { useSessionState } from "./useSessionState";
 import type {
   AppSnapshot,
   LogLevelFilter,
-  Settings,
 } from "../types";
 
 export type Tab = "connect" | "settings" | "logs" | "about";
@@ -33,19 +30,34 @@ export const PROJECT_HOME_URL =
   "https://github.com/xljiulang/deveco-bridge";
 
 export function useDesktopApp() {
-  const snapshot = ref<AppSnapshot | null>(null);
   const tab = ref<Tab>("connect");
   const busy = ref(false);
+  const {
+    snapshot,
+    settingsDraft,
+    settingsDirty,
+    accountConnected,
+    gatewayListening,
+    ready,
+    baseUrl,
+    accounts,
+    models,
+    quotaBucket,
+    statusLabel,
+    errors,
+    applySettingsDraft,
+    applySnapshotState,
+    refresh,
+    dismissError,
+  } = useSessionState();
   const {
     error,
     report,
     clear,
-    setRefreshFailure,
-    applySnapshot,
     setLoadFailure,
     clearLoadFailure,
     clearAll,
-  } = useAppErrorState();
+  } = errors;
   const {
     logMode,
     logFilter,
@@ -68,20 +80,9 @@ export function useDesktopApp() {
   const pendingRemoval = ref<{ userName: string; displayName: string } | null>(
     null,
   );
-  const settingsDraft = reactive<Settings>({
-    localPort: 11234,
-    httpLogFilter: "abnormal",
-    launchAtLogin: false,
-  });
   let unlisten: UnlistenFn | undefined;
   let logTimer: number | undefined;
   let quotaTimer: number | undefined;
-  let settingsHydrated = false;
-  let refreshGeneration = 0;
-
-  const accountConnected = computed(
-    () => snapshot.value?.account.state === "connected",
-  );
   const { quotaLoading, refreshQuotaQuietly, refreshQuotaNow } =
     useQuotaState({
       snapshot,
@@ -90,42 +91,6 @@ export function useDesktopApp() {
       report,
       showNotice,
     });
-  const gatewayListening = computed(
-    () => snapshot.value?.gateway.listening ?? false,
-  );
-  const ready = computed(
-    () => accountConnected.value && gatewayListening.value,
-  );
-  const baseUrl = computed(
-    () =>
-      snapshot.value?.gateway.baseUrl ??
-      `http://127.0.0.1:${snapshot.value?.settings.localPort ?? 11234}/v1`,
-  );
-  const accounts = computed(() => snapshot.value?.accounts ?? []);
-  const models = computed(() => snapshot.value?.models ?? []);
-  const quotaBucket = computed(
-    () =>
-      snapshot.value?.quota?.hourly ??
-      snapshot.value?.quota?.weekly ??
-      snapshot.value?.quota?.monthly ??
-      null,
-  );
-  const settingsDirty = computed(() => {
-    const saved = snapshot.value?.settings;
-    if (!saved) return false;
-    return !settingsEqual(settingsDraft, saved);
-  });
-  const statusLabel = computed(() => {
-    const account = snapshot.value?.account.state;
-    if (snapshot.value?.loginInProgress || account === "signingIn") {
-      return "等待浏览器授权";
-    }
-    if (account === "expired") return "登录已过期";
-    if (account === "failed") return "登录失败";
-    if (account !== "connected") return "未登录";
-    if (snapshot.value?.gateway.error) return "网关异常";
-    return gatewayListening.value ? "在线" : "网关已停止";
-  });
   const logLevelOptions: Array<{ value: LogLevelFilter; label: string }> = [
     { value: "all", label: "全部" },
     { value: "info", label: "Info" },
@@ -136,45 +101,6 @@ export function useDesktopApp() {
     { value: "abnormal", label: "仅异常" },
     { value: "all", label: "所有请求" },
   ];
-  function applySettingsDraft(settings: Settings) {
-    settingsDraft.localPort = settings.localPort;
-    settingsDraft.httpLogFilter = settings.httpLogFilter;
-    settingsDraft.launchAtLogin = settings.launchAtLogin;
-  }
-
-  function applySnapshotState(next: AppSnapshot) {
-    const shouldSyncDraft = !settingsHydrated || !settingsDirty.value;
-    snapshot.value = next;
-    if (shouldSyncDraft) {
-      applySettingsDraft(next.settings);
-      settingsHydrated = true;
-    }
-    applySnapshot(next.gateway.error ?? next.account.error ?? null);
-    refreshGeneration += 1;
-  }
-
-  async function refresh() {
-    const generation = ++refreshGeneration;
-    try {
-      const next = await getSnapshot();
-      if (generation !== refreshGeneration) return;
-      applySnapshotState(next);
-    } catch (cause) {
-      if (generation !== refreshGeneration) return;
-      setRefreshFailure(formatError(cause));
-    }
-  }
-
-  async function dismissError() {
-    refreshGeneration += 1;
-    clearAll();
-    try {
-      applySnapshotState(await dismissErrorApi());
-    } catch (cause) {
-      report(formatError(cause));
-    }
-  }
-
   function reportError(message: string) {
     report(message);
   }

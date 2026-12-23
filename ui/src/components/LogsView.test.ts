@@ -1,4 +1,4 @@
-import { mount } from "@vue/test-utils";
+import { mountWithAppProps as mount } from "../test-utils";
 import { describe, expect, it, vi } from "vitest";
 import LogsView from "./LogsView.vue";
 

@@ -1,10 +1,8 @@
 <script setup lang="ts">
 import { ExternalLink, Info } from "@lucide/vue";
-import type { DesktopApp } from "../composables/useDesktopApp";
 import { injectAppContext } from "../stores/appContext";
 
-const props = defineProps<{ app?: DesktopApp }>();
-const app = injectAppContext(props.app);
+const app = injectAppContext();
 </script>
 
 <template>

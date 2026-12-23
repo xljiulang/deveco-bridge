@@ -9,12 +9,10 @@ import {
   X,
 } from "@lucide/vue";
 import { nextTick, onBeforeUnmount, onMounted, ref } from "vue";
-import type { DesktopApp } from "../composables/useDesktopApp";
 import { useFloatingPanel } from "../composables/useFloatingPanel";
 import { injectAppContext } from "../stores/appContext";
 
-const props = defineProps<{ app?: DesktopApp }>();
-const app = injectAppContext(props.app);
+const app = injectAppContext();
 const open = ref(false);
 const trigger = ref<HTMLButtonElement | null>(null);
 const panel = ref<HTMLElement | null>(null);

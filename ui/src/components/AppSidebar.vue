@@ -1,12 +1,10 @@
 <script setup lang="ts">
 import { Cable, Info, ScrollText, Settings as SettingsIcon } from "@lucide/vue";
 import appIcon from "../assets/app-icon.png";
-import type { DesktopApp } from "../composables/useDesktopApp";
 import SidebarAccountMenu from "./SidebarAccountMenu.vue";
 import { injectAppContext } from "../stores/appContext";
 
-const props = defineProps<{ app?: DesktopApp }>();
-const app = injectAppContext(props.app);
+const app = injectAppContext();
 </script>
 
 <template>

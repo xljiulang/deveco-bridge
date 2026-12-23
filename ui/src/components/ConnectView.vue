@@ -12,7 +12,6 @@ import {
   Square,
 } from "@lucide/vue";
 import { computed } from "vue";
-import type { DesktopApp } from "../composables/useDesktopApp";
 import {
   formatContextWindow,
   formatTokens,
@@ -21,8 +20,7 @@ import {
 } from "../format";
 import { injectAppContext } from "../stores/appContext";
 
-const props = defineProps<{ app?: DesktopApp }>();
-const app = injectAppContext(props.app);
+const app = injectAppContext();
 const percent = computed(() => usagePercent(app.quotaBucket));
 </script>
 

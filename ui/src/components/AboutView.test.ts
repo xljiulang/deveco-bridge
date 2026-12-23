@@ -1,4 +1,4 @@
-import { mount } from "@vue/test-utils";
+import { mountWithAppProps as mount } from "../test-utils";
 import { describe, expect, it, vi } from "vitest";
 import { PROJECT_HOME_URL } from "../composables/useDesktopApp";
 import AboutView from "./AboutView.vue";

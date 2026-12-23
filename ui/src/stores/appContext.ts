@@ -1,7 +1,7 @@
 import { inject, provide } from "vue";
 import type { DesktopApp } from "../composables/useDesktopApp";
 
-const APP_CONTEXT_KEY = "devecoBridgeAppContext";
+export const APP_CONTEXT_KEY = "devecoBridgeAppContext";
 
 export function provideAppContext(app: DesktopApp) {
   provide(APP_CONTEXT_KEY, app);

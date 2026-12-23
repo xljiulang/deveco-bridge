@@ -8,12 +8,10 @@ import {
   ScrollText,
 } from "@lucide/vue";
 import SelectMenu from "./SelectMenu.vue";
-import type { DesktopApp } from "../composables/useDesktopApp";
 import { formatBytes, formatLocalTimestamp } from "../format";
 import { injectAppContext } from "../stores/appContext";
 
-const props = defineProps<{ app?: DesktopApp }>();
-const app = injectAppContext(props.app);
+const app = injectAppContext();
 </script>
 
 <template>
