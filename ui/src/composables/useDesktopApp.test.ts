@@ -219,6 +219,50 @@ describe("useDesktopApp", () => {
     wrapper.unmount();
   });
 
+  it("clears a snapshot error when the backend recovers", async () => {
+    mocks.getSnapshot.mockResolvedValueOnce(
+      snapshot({
+        account: {
+          state: "connected",
+          userName: "alice",
+          displayName: "alice",
+          error: "华为登录已失效，请重新登录",
+        },
+      }),
+    );
+    const wrapper = mount(Harness);
+    await flushPromises();
+    const app = (wrapper.vm as unknown as { app: ReturnType<typeof useDesktopApp> }).app;
+
+    expect(app.error).toBe("华为登录已失效，请重新登录");
+    await app.refresh();
+
+    expect(app.error).toBeNull();
+    wrapper.unmount();
+  });
+
+  it("keeps a local error when a later snapshot has no backend error", async () => {
+    mocks.getSnapshot.mockResolvedValueOnce(
+      snapshot({
+        account: {
+          state: "connected",
+          userName: "alice",
+          displayName: "alice",
+          error: "旧的后端错误",
+        },
+      }),
+    );
+    const wrapper = mount(Harness);
+    await flushPromises();
+    const app = (wrapper.vm as unknown as { app: ReturnType<typeof useDesktopApp> }).app;
+
+    app.error = "监听端口必须在 1 到 65535 之间";
+    await app.refresh();
+
+    expect(app.error).toBe("监听端口必须在 1 到 65535 之间");
+    wrapper.unmount();
+  });
+
   it("dismisses backend errors through the command", async () => {
     const wrapper = mount(Harness);
     await flushPromises();

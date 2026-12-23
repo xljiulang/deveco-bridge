@@ -58,6 +58,7 @@ export function useDesktopApp() {
   let copiedTimer: number | undefined;
   let logTimer: number | undefined;
   let quotaTimer: number | undefined;
+  let lastSnapshotError: string | null = null;
   let settingsHydrated = false;
   let refreshGeneration = 0;
 
@@ -134,8 +135,13 @@ export function useDesktopApp() {
         applySettingsDraft(next.settings);
         settingsHydrated = true;
       }
-      if (next.account.error) error.value = next.account.error;
-      if (next.gateway.error) error.value = next.gateway.error;
+      const nextSnapshotError = next.gateway.error ?? next.account.error ?? null;
+      if (lastSnapshotError && error.value === lastSnapshotError) {
+        error.value = nextSnapshotError;
+      } else if (nextSnapshotError) {
+        error.value = nextSnapshotError;
+      }
+      lastSnapshotError = nextSnapshotError;
     } catch (cause) {
       if (generation !== refreshGeneration) return;
       error.value = formatError(cause);
@@ -144,6 +150,7 @@ export function useDesktopApp() {
 
   async function dismissError() {
     refreshGeneration += 1;
+    lastSnapshotError = null;
     error.value = null;
     try {
       snapshot.value = await dismissErrorApi();
