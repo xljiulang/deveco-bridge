@@ -1,7 +1,8 @@
 use super::request_log::RequestLog;
+use super::session::SessionIdentity;
 use super::state::GatewayState;
 use super::GatewayError;
-use crate::deveco_api::{DevEcoApiError, CHAT_PATH};
+use crate::deveco_api::{DevEcoApiError, CHAT_PATH, PLUGIN_VERSION};
 use crate::http_trace::{HttpTraceRecord, HttpTraceStore};
 use crate::settings::HttpLogFilter;
 use axum::body::Body;
@@ -84,6 +85,7 @@ struct PassthroughState {
     event_name: Option<String>,
     frame_error: Option<UpstreamSseError>,
     pending: VecDeque<Result<bytes::Bytes, std::io::Error>>,
+    _session_guard: Option<SessionReleaseGuard>,
 }
 
 impl PassthroughState {
@@ -193,19 +195,87 @@ pub struct UpstreamResponse {
     response: reqwest::Response,
     requested_model: String,
     trace: Option<TraceCollector>,
+    session_guard: Option<SessionReleaseGuard>,
+}
+
+pub(super) struct SessionReleaseGuard {
+    state: Option<GatewayState>,
+    session: Option<SessionIdentity>,
+    model: String,
+}
+
+impl SessionReleaseGuard {
+    fn new(state: GatewayState, session: SessionIdentity, model: String) -> Self {
+        Self {
+            state: Some(state),
+            session: Some(session),
+            model,
+        }
+    }
+}
+
+impl Drop for SessionReleaseGuard {
+    fn drop(&mut self) {
+        let Some(state) = self.state.take() else {
+            return;
+        };
+        let Some(session) = self.session.take() else {
+            return;
+        };
+        let model = std::mem::take(&mut self.model);
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        handle.spawn(async move {
+            let result = tokio::time::timeout(Duration::from_secs(5), async {
+                let issued = state
+                    .ensure_token()
+                    .await
+                    .map_err(|_| "token unavailable".to_string())?;
+                state
+                    .client
+                    .exit_session_queue(
+                        &issued.token,
+                        &model,
+                        &session.session_id,
+                        &session.chat_id,
+                        &session.task_id,
+                    )
+                    .await
+                    .map_err(|error| error.to_string())
+            })
+            .await;
+            match result {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => state
+                    .logger
+                    .log("warn", format!("gateway session exit failed: {error}")),
+                Err(_) => state
+                    .logger
+                    .log("warn", "gateway session exit failed: timeout"),
+            }
+        });
+    }
 }
 
 impl UpstreamResponse {
     pub fn passthrough(self) -> Response<Body> {
+        let UpstreamResponse {
+            response,
+            trace,
+            session_guard,
+            ..
+        } = self;
         let state = PassthroughState {
-            source: Box::pin(self.response.bytes_stream()),
-            trace: self.trace,
+            source: Box::pin(response.bytes_stream()),
+            trace,
             done: false,
             line_buffer: Vec::new(),
             frame: Vec::new(),
             event_name: None,
             frame_error: None,
             pending: VecDeque::new(),
+            _session_guard: session_guard,
         };
         let stream = futures_util::stream::unfold(state, |mut state| async move {
             loop {
@@ -271,8 +341,20 @@ impl UpstreamResponse {
         response
     }
 
-    pub fn into_inner(self) -> (reqwest::Response, String, Option<TraceCollector>) {
-        (self.response, self.requested_model, self.trace)
+    pub fn into_inner(
+        self,
+    ) -> (
+        reqwest::Response,
+        String,
+        Option<TraceCollector>,
+        Option<SessionReleaseGuard>,
+    ) {
+        (
+            self.response,
+            self.requested_model,
+            self.trace,
+            self.session_guard,
+        )
     }
 }
 
@@ -280,7 +362,7 @@ impl GatewayState {
     pub(super) async fn send_chat(
         &self,
         request: &Value,
-        session: Option<&str>,
+        session: SessionIdentity,
         protocol: &str,
         mut request_log: RequestLog,
     ) -> Result<UpstreamResponse, GatewayError> {
@@ -290,10 +372,11 @@ impl GatewayState {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string();
+        let session_guard = SessionReleaseGuard::new(self.clone(), session.clone(), model.clone());
         let request_body = serde_json::to_vec(request).unwrap_or_default();
         for attempt in 0..2 {
             let response = self
-                .send_chat_with_retries(&issued.token, request, session)
+                .send_chat_with_retries(&issued.token, request, &session)
                 .await?;
             let status = response.status();
             let retry_after = response.headers().get(header::RETRY_AFTER).cloned();
@@ -319,6 +402,7 @@ impl GatewayState {
                     response,
                     requested_model: model,
                     trace: Some(trace),
+                    session_guard: Some(session_guard),
                 });
             }
             let status_code = status.as_u16();
@@ -377,7 +461,7 @@ impl GatewayState {
         &self,
         token: &str,
         request: &Value,
-        session: Option<&str>,
+        session: &SessionIdentity,
     ) -> Result<reqwest::Response, GatewayError> {
         let mut retry_index = 0usize;
         let mut transport_retry_used = false;
@@ -432,25 +516,24 @@ impl GatewayState {
         &self,
         token: &str,
         request: &Value,
-        session: Option<&str>,
+        session: &SessionIdentity,
     ) -> Result<reqwest::Response, reqwest::Error> {
-        let chat_id = Alphanumeric.sample_string(&mut rand::thread_rng(), 32);
-        let task_id = Alphanumeric.sample_string(&mut rand::thread_rng(), 32);
-        let mut builder = self
-            .client
+        self.client
             .http()
             .post(format!("{}{}", self.client.base_url(), CHAT_PATH))
             .bearer_auth(token)
+            .header(header::USER_AGENT, format!("deveco/{PLUGIN_VERSION}"))
             .header(header::CONTENT_TYPE, "application/json")
             .header(header::ACCEPT, "text/event-stream")
-            .header("X-DevEco-Task", task_id)
-            .header("Chat-Id", chat_id)
+            .header("x-deveco-task", &session.task_id)
+            .header("x-deveco-session", &session.session_id)
+            .header("Session-Id", &session.session_id)
+            .header("Chat-Id", &session.chat_id)
+            .header("x-deveco-client", format!("deveco-code@{PLUGIN_VERSION}"))
             .header("lang", "en")
-            .json(request);
-        if let Some(session) = session {
-            builder = builder.header("Session-Id", session);
-        }
-        builder.send().await
+            .json(request)
+            .send()
+            .await
     }
 
     pub(super) async fn aggregate(
@@ -458,7 +541,7 @@ impl GatewayState {
         upstream: UpstreamResponse,
         requested_model: &str,
     ) -> Result<Value, GatewayError> {
-        let (response, _, trace) = upstream.into_inner();
+        let (response, _, trace, _session_guard) = upstream.into_inner();
         aggregate_response(
             response,
             requested_model.to_string(),

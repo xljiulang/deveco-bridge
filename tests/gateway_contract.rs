@@ -229,7 +229,7 @@ async fn streaming_chat_preserves_sse() {
     let (upstream, gateway, base) = start_gateway().await;
     Mock::given(method("POST"))
         .and(path("/sse/codeGenie/maas/v2/chat/completions"))
-        .and(header("session-id", "session-1"))
+        .and(header_exists("session-id"))
         .respond_with(
             ResponseTemplate::new(200).set_body_raw(sse_text().into_bytes(), "text/event-stream"),
         )
@@ -238,7 +238,6 @@ async fn streaming_chat_preserves_sse() {
 
     let response = reqwest::Client::new()
         .post(format!("{base}/chat/completions"))
-        .header("x-deveco-session", "session-1")
         .json(&json!({
             "model": "DeepSeek-V4.1-Flash-1017",
             "stream": true,
@@ -262,6 +261,87 @@ async fn streaming_chat_preserves_sse() {
 }
 
 #[tokio::test]
+async fn chat_conversation_synthesizes_stable_deveco_session_headers() {
+    let (upstream, gateway, base) = start_gateway().await;
+    mount_upstream_sse(&upstream, sse_text()).await;
+    let client = reqwest::Client::builder()
+        .user_agent("DSHarness/2.4.0")
+        .build()
+        .unwrap();
+
+    for messages in [
+        json!([{"role":"user","content":"first question"}]),
+        json!([
+            {"role":"user","content":"first question"},
+            {"role":"assistant","content":"answer"},
+            {"role":"user","content":"follow up"}
+        ]),
+    ] {
+        let response = client
+            .post(format!("{base}/chat/completions"))
+            .json(&json!({
+                "model": "DeepSeek-V4.1-Flash-1017",
+                "stream": true,
+                "messages": messages
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        let _ = response.text().await.unwrap();
+    }
+
+    let requests = upstream
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|request| request.url.path() == "/sse/codeGenie/maas/v2/chat/completions")
+        .collect::<Vec<_>>();
+    assert_eq!(requests.len(), 2);
+    let header = |request: &wiremock::Request, name: &str| {
+        request
+            .headers
+            .get(name)
+            .unwrap_or_else(|| panic!("missing header {name}"))
+            .to_str()
+            .unwrap()
+            .to_string()
+    };
+    let first = &requests[0];
+    let second = &requests[1];
+    assert_eq!(header(first, "session-id"), header(second, "session-id"));
+    assert_eq!(
+        header(first, "x-deveco-session"),
+        header(second, "x-deveco-session")
+    );
+    assert_eq!(
+        header(first, "session-id"),
+        header(first, "x-deveco-session")
+    );
+    assert_eq!(header(first, "chat-id"), header(second, "chat-id"));
+    assert_ne!(
+        header(first, "x-deveco-task"),
+        header(second, "x-deveco-task")
+    );
+    assert!(header(first, "session-id").starts_with("ses_"));
+    assert_eq!(header(first, "chat-id").len(), 32);
+    assert!(header(first, "chat-id")
+        .chars()
+        .all(|character| character.is_ascii_hexdigit() && !character.is_ascii_uppercase()));
+    assert!(header(first, "x-deveco-task").starts_with("msg_"));
+    assert_eq!(header(first, "x-deveco-client"), "deveco-code@0.3.1-stable");
+    assert_eq!(header(first, "user-agent"), "deveco/0.3.1-stable");
+    assert_eq!(header(first, "lang"), "en");
+    for request in &requests {
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
+        assert_eq!(body["stream"], true);
+        assert_eq!(body["stream_options"]["include_usage"], true);
+    }
+    gateway.stop().await;
+}
+
+#[tokio::test]
 async fn streaming_chat_logs_one_start_and_completion_without_prompt_content() {
     let (upstream, gateway, base, logger) = start_gateway_with_logger().await;
     Mock::given(method("POST"))
@@ -274,7 +354,6 @@ async fn streaming_chat_logs_one_start_and_completion_without_prompt_content() {
 
     let response = reqwest::Client::new()
         .post(format!("{base}/chat/completions"))
-        .header("x-deveco-session", "private-session-marker")
         .json(&json!({
             "model": "DeepSeek-V4.1-Flash-1017",
             "stream": true,
@@ -473,6 +552,77 @@ async fn responses_endpoint_streams_response_events() {
     assert!(body.contains("response.output_text.delta"));
     assert!(body.contains("OK"));
     assert!(body.contains("response.completed"));
+    gateway.stop().await;
+}
+
+#[tokio::test]
+async fn responses_previous_response_id_reuses_synthesized_session() {
+    let (upstream, gateway, base) = start_gateway().await;
+    mount_upstream_sse(&upstream, sse_text()).await;
+
+    let first = reqwest::Client::new()
+        .post(format!("{base}/responses"))
+        .json(&json!({
+            "model": "DeepSeek-V4.1-Flash-1017",
+            "input": "first question",
+            "prompt_cache_key": "conversation-cache-key",
+            "stream": false
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(first.status(), 200);
+    let first_body: Value = first.json().await.unwrap();
+    let response_id = first_body["id"].as_str().unwrap().to_string();
+
+    let second = reqwest::Client::new()
+        .post(format!("{base}/responses"))
+        .json(&json!({
+            "model": "DeepSeek-V4.1-Flash-1017",
+            "input": [
+                {"role":"user","content":"first question"},
+                {"role":"assistant","content":"answer"},
+                {"role":"user","content":"follow up"}
+            ],
+            "previous_response_id": response_id,
+            "stream": false
+        }))
+        .send()
+        .await
+        .unwrap();
+    let second_status = second.status();
+    let second_text = second.text().await.unwrap();
+    assert_eq!(second_status, 200, "{second_text}");
+
+    let requests = upstream
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|request| request.url.path() == "/sse/codeGenie/maas/v2/chat/completions")
+        .collect::<Vec<_>>();
+    assert_eq!(requests.len(), 2);
+    let header = |request: &wiremock::Request, name: &str| {
+        request
+            .headers
+            .get(name)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(
+        header(&requests[0], "session-id"),
+        header(&requests[1], "session-id")
+    );
+    assert_eq!(
+        header(&requests[0], "chat-id"),
+        header(&requests[1], "chat-id")
+    );
+    assert_ne!(
+        header(&requests[0], "x-deveco-task"),
+        header(&requests[1], "x-deveco-task")
+    );
     gateway.stop().await;
 }
 
@@ -1398,6 +1548,23 @@ async fn chat_post_count(upstream: &MockServer) -> usize {
         .count()
 }
 
+async fn wait_for_path_requests(upstream: &MockServer, path: &str) -> Vec<wiremock::Request> {
+    for _ in 0..100 {
+        let requests = upstream
+            .received_requests()
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|request| request.url.path() == path)
+            .collect::<Vec<_>>();
+        if !requests.is_empty() {
+            return requests;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("upstream did not receive a request for {path}");
+}
+
 #[tokio::test]
 async fn chat_retries_transport_failure_before_sse_bytes() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1472,5 +1639,165 @@ async fn chat_retries_transport_failure_before_sse_bytes() {
     assert!(text.contains("recovered"));
     assert_eq!(attempts.load(Ordering::SeqCst), 2);
     upstream_task.await.unwrap();
+    gateway.stop().await;
+}
+
+#[tokio::test]
+async fn exit_session_queue_uses_completed_request_identity() {
+    let (upstream, gateway, base) = start_gateway().await;
+    mount_upstream_sse(&upstream, sse_text()).await;
+    Mock::given(method("POST"))
+        .and(path("/sse/codeGenie/exitSessionQueue"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&upstream)
+        .await;
+
+    let response = reqwest::Client::new()
+        .post(format!("{base}/chat/completions"))
+        .json(&json!({
+            "model": "DeepSeek-V4.1-Flash-1017",
+            "stream": false,
+            "messages": [{"role":"user","content":"release session"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let _ = response.text().await.unwrap();
+
+    let chat_request = wait_for_path_requests(&upstream, "/sse/codeGenie/maas/v2/chat/completions")
+        .await
+        .remove(0);
+    let exit_request = wait_for_path_requests(&upstream, "/sse/codeGenie/exitSessionQueue")
+        .await
+        .remove(0);
+    assert_eq!(
+        exit_request
+            .url
+            .query_pairs()
+            .find(|(name, _)| name == "modelId")
+            .map(|(_, value)| value.into_owned()),
+        Some("DeepSeek-V4.1-Flash-1017".to_string())
+    );
+    for name in [
+        "authorization",
+        "session-id",
+        "x-deveco-session",
+        "chat-id",
+        "x-deveco-task",
+    ] {
+        assert_eq!(
+            chat_request.headers.get(name).unwrap(),
+            exit_request.headers.get(name).unwrap(),
+            "header mismatch: {name}"
+        );
+    }
+    gateway.stop().await;
+}
+
+#[tokio::test]
+async fn exit_session_queue_runs_after_upstream_failure() {
+    let (upstream, gateway, base) = start_gateway().await;
+    Mock::given(method("POST"))
+        .and(path("/sse/codeGenie/maas/v2/chat/completions"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+            "errorMsg": "bad upstream request"
+        })))
+        .mount(&upstream)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/sse/codeGenie/exitSessionQueue"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&upstream)
+        .await;
+
+    let response = reqwest::Client::new()
+        .post(format!("{base}/chat/completions"))
+        .json(&json!({
+            "model": "DeepSeek-V4.1-Flash-1017",
+            "stream": false,
+            "messages": [{"role":"user","content":"fail and release"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 400);
+    let _ = response.text().await.unwrap();
+
+    let exit_request = wait_for_path_requests(&upstream, "/sse/codeGenie/exitSessionQueue")
+        .await
+        .remove(0);
+    assert!(exit_request.headers.contains_key("session-id"));
+    gateway.stop().await;
+}
+
+#[tokio::test]
+async fn client_disconnect_releases_session_queue() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (exit_tx, mut exit_rx) = tokio::sync::mpsc::channel::<String>(4);
+    let server_task = tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = match listener.accept().await {
+                Ok(connection) => connection,
+                Err(_) => break,
+            };
+            let exit_tx = exit_tx.clone();
+            tokio::spawn(async move {
+                let mut buffer = vec![0u8; 16 * 1024];
+                let read = stream.read(&mut buffer).await.unwrap_or(0);
+                let request = String::from_utf8_lossy(&buffer[..read]);
+                let request_line = request.lines().next().unwrap_or_default().to_string();
+                if request_line.starts_with("POST /sse/codeGenie/exitSessionQueue") {
+                    let _ = exit_tx.send(request_line).await;
+                    let _ = stream
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .await;
+                    return;
+                }
+                let _ = stream
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 1000000\r\nConnection: close\r\n\r\n",
+                    )
+                    .await;
+                let _ = stream
+                    .write_all(
+                        b"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"partial\"},\"finish_reason\":null}]}\n\n",
+                    )
+                    .await;
+                let _ = stream.flush().await;
+                tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+            });
+        }
+    });
+
+    let (gateway, base, _logger, _trace_store, _temp) =
+        start_gateway_with_trace_url(format!("http://127.0.0.1:{port}")).await;
+    let mut response = reqwest::Client::new()
+        .post(format!("{base}/chat/completions"))
+        .json(&json!({
+            "model": "DeepSeek-V4.1-Flash-1017",
+            "stream": true,
+            "messages": [{"role":"user","content":"disconnect"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    assert!(response.chunk().await.unwrap().is_some());
+    drop(response);
+
+    let request_line = tokio::time::timeout(std::time::Duration::from_secs(5), exit_rx.recv())
+        .await
+        .expect("timed out waiting for exitSessionQueue")
+        .expect("exit request channel closed");
+    assert!(request_line.starts_with("POST /sse/codeGenie/exitSessionQueue?modelId="));
+
+    server_task.abort();
     gateway.stop().await;
 }

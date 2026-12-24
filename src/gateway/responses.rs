@@ -1,7 +1,8 @@
 use super::request_log::RequestLog;
 use super::router::{
-    normalize_chat_roles, optional_header, read_body, request_model, validate_model,
+    ensure_stream_usage, normalize_chat_roles, read_body, request_model, validate_model,
 };
+use super::session::{SessionIdentity, SessionRegistry};
 use super::state::GatewayState;
 use super::upstream::decode_upstream_sse_error;
 use super::GatewayError;
@@ -27,7 +28,7 @@ pub(super) async fn handle_responses(
 ) -> Result<Response<Body>, GatewayError> {
     let mut request_log = RequestLog::new(Arc::clone(&state.logger), "responses");
     let bytes = read_body(body).await?;
-    let request: Value =
+    let mut request: Value =
         serde_json::from_slice(&bytes).map_err(|error| GatewayError::InvalidRequest {
             code: "invalid_json",
             message: error.to_string(),
@@ -39,6 +40,8 @@ pub(super) async fn handle_responses(
         .unwrap_or(false);
     request_log.identify(&model, downstream_stream);
     validate_model(&state, &model).await?;
+    let session = state.sessions.resolve(&request, &headers, "responses");
+    strip_previous_response_id_for_full_history(&mut request);
     let options = {
         let catalog = state.catalog.read().await;
         catalog
@@ -57,20 +60,59 @@ pub(super) async fn handle_responses(
     let mut chat = prepared.into_chat();
     normalize_chat_roles(&mut chat);
     chat["stream"] = Value::Bool(true);
+    ensure_stream_usage(&mut chat);
     request_log.announce();
-    let session = optional_header(&headers, "x-deveco-session")
-        .or_else(|| optional_header(&headers, "x-session-affinity"));
     let upstream = state
-        .send_chat(&chat, session.as_deref(), "responses", request_log)
+        .send_chat(&chat, session.clone(), "responses", request_log)
         .await?;
     if downstream_stream {
-        Ok(responses_stream(upstream, model, shape))
+        Ok(responses_stream(
+            upstream,
+            model,
+            shape,
+            session,
+            Arc::clone(&state.sessions),
+        ))
     } else {
         let completion = state.aggregate(upstream, &model).await?;
         let response = chat_to_responses(&completion, &model, &shape).map_err(|error| {
             GatewayError::InvalidUpstream(format!("{}: {}", error.code(), error.message()))
         })?;
+        if let Some(response_id) = response.get("id").and_then(Value::as_str) {
+            state.sessions.remember_response(response_id, &session);
+        }
         Ok(Json(response).into_response())
+    }
+}
+
+fn strip_previous_response_id_for_full_history(request: &mut Value) {
+    let has_full_history = request
+        .get("input")
+        .and_then(Value::as_array)
+        .is_some_and(|items| {
+            items.iter().any(|item| {
+                item.get("role")
+                    .and_then(Value::as_str)
+                    .is_some_and(|role| matches!(role, "assistant" | "tool"))
+                    || item
+                        .get("type")
+                        .and_then(Value::as_str)
+                        .is_some_and(|kind| {
+                            matches!(
+                                kind,
+                                "function_call"
+                                    | "function_call_output"
+                                    | "custom_tool_call"
+                                    | "custom_tool_call_output"
+                                    | "reasoning"
+                            )
+                        })
+            })
+        });
+    if has_full_history {
+        if let Some(object) = request.as_object_mut() {
+            object.remove("previous_response_id");
+        }
     }
 }
 
@@ -84,19 +126,23 @@ struct StreamState {
     bytes_received: usize,
     trace: Option<super::upstream::TraceCollector>,
     event_name: Option<String>,
+    _session_guard: Option<super::upstream::SessionReleaseGuard>,
 }
 
 fn responses_stream(
     upstream: super::upstream::UpstreamResponse,
     model: String,
     shape: openai_compat::responses::ToolShape,
+    session: SessionIdentity,
+    sessions: Arc<SessionRegistry>,
 ) -> Response<Body> {
-    let (response, _, trace) = upstream.into_inner();
+    let (response, _, trace, session_guard) = upstream.into_inner();
     let response_id = format!(
         "resp_{}_{}",
         chrono::Utc::now().timestamp_millis(),
         rand::random::<u64>()
     );
+    sessions.remember_response(&response_id, &session);
     let state = StreamState {
         source: Box::pin(response.bytes_stream()),
         translator: ResponsesStream::with_shape(response_id, model, shape)
@@ -108,6 +154,7 @@ fn responses_stream(
         bytes_received: 0,
         trace,
         event_name: None,
+        _session_guard: session_guard,
     };
     let stream = futures_util::stream::unfold(state, |mut state| async move {
         loop {

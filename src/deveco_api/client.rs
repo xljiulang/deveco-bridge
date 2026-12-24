@@ -13,6 +13,7 @@ pub const PLUGIN_VERSION: &str = "0.3.1-stable";
 pub const CHAT_PATH: &str = "/sse/codeGenie/maas/v2/chat/completions";
 pub const MODEL_CONFIG_PATH: &str = "/codeGenie/modelConfig";
 pub const QUOTA_PATH: &str = "/sse/codeGenie/queryUsageQuota";
+pub const EXIT_SESSION_QUEUE_PATH: &str = "/sse/codeGenie/exitSessionQueue";
 
 #[derive(Clone)]
 pub struct DevEcoClient {
@@ -224,6 +225,35 @@ impl DevEcoClient {
         let value: Value = serde_json::from_str(&text)
             .map_err(|error| DevEcoApiError::Decode(error.to_string()))?;
         QuotaSnapshot::from_response(&value)
+    }
+
+    pub async fn exit_session_queue(
+        &self,
+        access_token: &str,
+        model: &str,
+        session_id: &str,
+        chat_id: &str,
+        task_id: &str,
+    ) -> Result<(), DevEcoApiError> {
+        let response = self
+            .http
+            .post(format!("{}{}", self.base_url, EXIT_SESSION_QUEUE_PATH))
+            .query(&[("modelId", model)])
+            .bearer_auth(access_token)
+            .header(CONTENT_TYPE, "application/json")
+            .header("Session-Id", session_id)
+            .header("x-deveco-session", session_id)
+            .header("x-deveco-task", task_id)
+            .header("Chat-Id", chat_id)
+            .send()
+            .await
+            .map_err(network)?;
+        let status = response.status().as_u16();
+        if (200..300).contains(&status) {
+            return Ok(());
+        }
+        let body = response.text().await.unwrap_or_default();
+        Err(DevEcoApiError::from_response(status, &body))
     }
 }
 

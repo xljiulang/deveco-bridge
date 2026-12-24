@@ -1,4 +1,5 @@
 use super::router::router;
+use super::session::SessionRegistry;
 use super::state::GatewayState;
 use crate::account::AccountService;
 use crate::deveco_api::{DevEcoClient, ModelCatalog};
@@ -81,6 +82,7 @@ impl GatewayHandle {
             trace_store,
             trace_policy: Arc::clone(&trace_policy),
             non_stream_timeout: config.non_stream_timeout,
+            sessions: Arc::new(SessionRegistry::default()),
         };
         let app = router(state);
         let (shutdown, mut receiver) = watch::channel(false);

@@ -142,13 +142,13 @@ async fn handle_chat_inner(
         .unwrap_or(false);
     request_log.identify(&model, downstream_stream);
     validate_model(&state, &model).await?;
+    let session = state.sessions.resolve(&request, &headers, "chat");
     normalize_chat_roles(&mut request);
     request["stream"] = Value::Bool(true);
+    ensure_stream_usage(&mut request);
     request_log.announce();
-    let session = optional_header(&headers, "x-deveco-session")
-        .or_else(|| optional_header(&headers, "x-session-affinity"));
     let upstream = state
-        .send_chat(&request, session.as_deref(), "chat", request_log)
+        .send_chat(&request, session, "chat", request_log)
         .await?;
     if downstream_stream {
         Ok(upstream.passthrough())
@@ -199,13 +199,21 @@ pub(super) async fn validate_model(state: &GatewayState, model: &str) -> Result<
     }
 }
 
-pub(super) fn optional_header(headers: &HeaderMap, name: &str) -> Option<String> {
-    headers
-        .get(name)
-        .and_then(|value| value.to_str().ok())
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
+pub(super) fn ensure_stream_usage(request: &mut Value) {
+    let Some(object) = request.as_object_mut() else {
+        return;
+    };
+    match object
+        .get_mut("stream_options")
+        .and_then(Value::as_object_mut)
+    {
+        Some(options) => {
+            options.insert("include_usage".to_string(), Value::Bool(true));
+        }
+        None => {
+            object.insert("stream_options".to_string(), json!({"include_usage": true}));
+        }
+    }
 }
 
 pub fn normalize_chat_roles(request: &mut Value) {

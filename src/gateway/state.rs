@@ -1,3 +1,4 @@
+use super::session::SessionRegistry;
 use super::GatewayError;
 use crate::account::{refresh_access_token, AccountService, IssuedAccessToken};
 use crate::deveco_api::{DevEcoClient, ModelCatalog};
@@ -17,6 +18,7 @@ pub struct GatewayState {
     pub(super) trace_store: HttpTraceStore,
     pub(super) trace_policy: Arc<AtomicU8>,
     pub(super) non_stream_timeout: Duration,
+    pub(super) sessions: Arc<SessionRegistry>,
 }
 
 impl GatewayState {

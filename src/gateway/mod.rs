@@ -3,6 +3,7 @@ mod handle;
 mod request_log;
 mod responses;
 mod router;
+mod session;
 mod state;
 mod upstream;
 
