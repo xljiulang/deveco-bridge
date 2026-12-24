@@ -9,6 +9,10 @@ use std::time::{Duration, Instant};
 const RESPONSE_ID_LIMIT: usize = 4096;
 const STICKY_LIMIT: usize = 1024;
 const STICKY_TTL: Duration = Duration::from_secs(15 * 60);
+const HISTORY_LIMIT: usize = 1024;
+const HISTORY_TTL: Duration = Duration::from_secs(30 * 60);
+const HISTORY_SUFFIX: usize = 8;
+const MIN_OVERLAP: usize = 2;
 const ID_ALPHABET: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 
 #[derive(Clone, Debug)]
@@ -43,11 +47,36 @@ struct StickyEntry {
     last_seen: Instant,
 }
 
+struct HistoryEntry {
+    scope: String,
+    prefix_hash: String,
+    suffix: VecDeque<String>,
+    last_seen: Instant,
+}
+
+struct ConversationView {
+    prefix_hash: Option<String>,
+    message_hashes: Vec<String>,
+    has_model_turn: bool,
+}
+
+impl ConversationView {
+    fn is_single_message(&self) -> bool {
+        !self.has_model_turn && self.message_hashes.len() == 1
+    }
+
+    fn suffix(&self) -> Vec<String> {
+        let start = self.message_hashes.len().saturating_sub(HISTORY_SUFFIX);
+        self.message_hashes[start..].to_vec()
+    }
+}
+
 #[derive(Default)]
 struct RegistryInner {
     response_keys: HashMap<String, String>,
     response_order: VecDeque<String>,
     sticky: HashMap<String, StickyEntry>,
+    histories: HashMap<String, HistoryEntry>,
 }
 
 #[derive(Default)]
@@ -62,9 +91,14 @@ impl SessionRegistry {
         headers: &HeaderMap,
         protocol: &str,
     ) -> SessionIdentity {
+        let client = client_namespace(headers);
+        let user = string_value(request.get("user")).unwrap_or_default();
+        let scope = hash_bytes(format!("scope\0{protocol}\0{client}\0{user}").as_bytes());
+        let conversation = conversation_view(request, protocol);
         let key = self
             .explicit_key(request)
-            .unwrap_or_else(|| self.fallback_key(request, headers, protocol));
+            .unwrap_or_else(|| self.fallback_key(&scope, &conversation));
+        self.remember_history(scope, key.clone(), &conversation);
         SessionIdentity::from_key(key)
     }
 
@@ -130,28 +164,94 @@ impl SessionRegistry {
         None
     }
 
-    fn fallback_key(&self, request: &Value, headers: &HeaderMap, protocol: &str) -> String {
-        let client = client_namespace(headers);
-        let user = string_value(request.get("user")).unwrap_or_default();
-        let scope = hash_bytes(format!("scope\0{client}\0{user}").as_bytes());
-        let has_history = conversation_has_history(request, protocol);
-        if !has_history {
-            if let Some(key) = self.get_sticky(&scope) {
+    fn fallback_key(&self, scope: &str, conversation: &ConversationView) -> String {
+        if conversation.is_single_message() {
+            if let Some(key) = self.get_sticky(scope) {
                 return key;
             }
         }
 
-        let anchor = first_conversation_content(request, protocol);
-        let key = anchor.map_or_else(
+        if let Some(key) = self.find_history_key(scope, conversation) {
+            if conversation.is_single_message() {
+                self.set_sticky(scope.to_string(), key.clone());
+            }
+            return key;
+        }
+
+        let key = conversation.prefix_hash.as_ref().map_or_else(
             || hash_bytes(format!("scope\0{scope}").as_bytes()),
-            |content| {
-                let mut input = format!("anchor\0{client}\0{user}\0").into_bytes();
-                input.extend_from_slice(&content);
-                hash_bytes(&input)
+            |prefix_hash| hash_bytes(format!("prefix\0{scope}\0{prefix_hash}").as_bytes()),
+        );
+        if conversation.is_single_message() {
+            self.set_sticky(scope.to_string(), key.clone());
+        }
+        key
+    }
+
+    fn find_history_key(&self, scope: &str, conversation: &ConversationView) -> Option<String> {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        prune_histories(&mut inner);
+        if let Some(prefix_hash) = conversation.prefix_hash.as_deref() {
+            let exact = inner
+                .histories
+                .iter()
+                .filter(|(_, entry)| entry.scope == scope && entry.prefix_hash == prefix_hash)
+                .max_by_key(|(_, entry)| entry.last_seen)
+                .map(|(key, _)| key.clone());
+            if exact.is_some() {
+                return exact;
+            }
+        }
+
+        let mut best: Option<(usize, Instant, String)> = None;
+        for (key, entry) in &inner.histories {
+            if entry.scope != scope {
+                continue;
+            }
+            let overlap = longest_ordered_overlap(&entry.suffix, &conversation.message_hashes);
+            if overlap < MIN_OVERLAP {
+                continue;
+            }
+            if best.as_ref().is_none_or(|(current, last_seen, _)| {
+                overlap > *current || (overlap == *current && entry.last_seen > *last_seen)
+            }) {
+                best = Some((overlap, entry.last_seen, key.clone()));
+            }
+        }
+        best.map(|(_, _, key)| key)
+    }
+
+    fn remember_history(&self, scope: String, key: String, conversation: &ConversationView) {
+        let prefix_hash = conversation.prefix_hash.clone().unwrap_or_default();
+        let suffix = conversation.suffix();
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        prune_histories(&mut inner);
+        inner.histories.insert(
+            key,
+            HistoryEntry {
+                scope,
+                prefix_hash,
+                suffix: suffix.into(),
+                last_seen: Instant::now(),
             },
         );
-        self.set_sticky(scope, key.clone());
-        key
+        while inner.histories.len() > HISTORY_LIMIT {
+            let Some(oldest) = inner
+                .histories
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_seen)
+                .map(|(key, _)| key.clone())
+            else {
+                break;
+            };
+            inner.histories.remove(&oldest);
+        }
     }
 
     fn get_sticky(&self, scope: &str) -> Option<String> {
@@ -199,6 +299,12 @@ fn prune_sticky(inner: &mut RegistryInner) {
         .retain(|_, entry| entry.last_seen.elapsed() < STICKY_TTL);
 }
 
+fn prune_histories(inner: &mut RegistryInner) {
+    inner
+        .histories
+        .retain(|_, entry| entry.last_seen.elapsed() < HISTORY_TTL);
+}
+
 fn client_namespace(headers: &HeaderMap) -> String {
     let product = headers
         .get(header::USER_AGENT)
@@ -217,62 +323,124 @@ fn client_namespace(headers: &HeaderMap) -> String {
     format!("{product}|{origin}")
 }
 
-fn conversation_has_history(request: &Value, protocol: &str) -> bool {
-    if protocol == "chat" {
-        return request
-            .get("messages")
-            .and_then(Value::as_array)
-            .is_some_and(|messages| {
-                messages
-                    .iter()
-                    .filter(|message| !is_system_role(message.get("role")))
-                    .count()
-                    > 1
-            });
-    }
-    match request.get("input") {
-        Some(Value::Array(items)) => {
-            items
-                .iter()
-                .filter(|item| item.get("role").is_some() && !is_system_role(item.get("role")))
-                .count()
-                > 1
+fn conversation_view(request: &Value, protocol: &str) -> ConversationView {
+    let entries = conversation_messages(request, protocol);
+    let mut prefix_hashes = Vec::new();
+    let mut message_hashes = Vec::with_capacity(entries.len());
+    let mut has_model_turn = false;
+    for (hash, model_generated) in entries {
+        if !has_model_turn && !model_generated {
+            prefix_hashes.push(hash.clone());
         }
-        _ => false,
+        if model_generated {
+            has_model_turn = true;
+        }
+        message_hashes.push(hash);
+    }
+    let prefix_hash = if prefix_hashes.is_empty() {
+        None
+    } else {
+        Some(hash_bytes(prefix_hashes.join(":").as_bytes()))
+    };
+    ConversationView {
+        prefix_hash,
+        message_hashes,
+        has_model_turn,
     }
 }
 
-fn first_conversation_content(request: &Value, protocol: &str) -> Option<Vec<u8>> {
+fn conversation_messages(request: &Value, protocol: &str) -> Vec<(String, bool)> {
     if protocol == "chat" {
-        let messages = request.get("messages").and_then(Value::as_array)?;
-        if let Some(message) = messages
-            .iter()
-            .find(|message| role_matches(message.get("role"), "user"))
-        {
-            return content_bytes(message.get("content"));
-        }
+        let Some(messages) = request.get("messages").and_then(Value::as_array) else {
+            return Vec::new();
+        };
         return messages
             .iter()
-            .find(|message| !is_system_role(message.get("role")))
-            .and_then(|message| content_bytes(message.get("content")));
+            .filter_map(|message| {
+                let role = message.get("role").and_then(Value::as_str)?;
+                if is_system_role_name(role) {
+                    return None;
+                }
+                let model_generated =
+                    role_matches_str(role, "assistant") || role_matches_str(role, "function");
+                Some((message_hash(role, message), model_generated))
+            })
+            .collect();
     }
 
-    match request.get("input")? {
-        Value::String(text) => Some(text.as_bytes().to_vec()),
-        Value::Array(items) => {
-            if let Some(item) = items
-                .iter()
-                .find(|item| role_matches(item.get("role"), "user"))
-            {
-                return content_bytes(item.get("content").or_else(|| item.get("text")));
-            }
-            items.first().and_then(|item| {
-                content_bytes(item.get("content").or_else(|| item.get("text")))
-                    .or_else(|| serde_json::to_vec(item).ok())
-            })
+    match request.get("input") {
+        Some(Value::String(text)) => {
+            let mut input = b"user\0".to_vec();
+            input.extend_from_slice(text.as_bytes());
+            vec![(hash_bytes(&input), false)]
         }
-        other => content_bytes(Some(other)),
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(|item| {
+                let role = item.get("role").and_then(Value::as_str);
+                let kind = item.get("type").and_then(Value::as_str);
+                if role.is_some_and(is_system_role_name) {
+                    return None;
+                }
+                let model_generated = role.is_some_and(|role| role_matches_str(role, "assistant"))
+                    || kind.is_some_and(|kind| {
+                        matches!(
+                            kind,
+                            "function_call" | "custom_tool_call" | "reasoning" | "tool_search_call"
+                        )
+                    });
+                let label = role.or(kind).unwrap_or("unknown");
+                Some((message_hash(label, item), model_generated))
+            })
+            .collect(),
+        Some(other) => vec![(message_hash("unknown", other), false)],
+        None => Vec::new(),
     }
+}
+
+fn message_hash(role: &str, message: &Value) -> String {
+    let mut input = role.to_ascii_lowercase().into_bytes();
+    input.push(0);
+    let mut has_payload = false;
+    if let Some(content) = content_bytes(message.get("content").or_else(|| message.get("text"))) {
+        input.extend_from_slice(&content);
+        has_payload = true;
+    }
+    for field in ["tool_calls", "tool_call_id", "name", "arguments"] {
+        if let Some(value) = message.get(field) {
+            input.push(0);
+            if let Some(text) = value.as_str() {
+                input.extend_from_slice(text.as_bytes());
+            } else if let Ok(encoded) = serde_json::to_vec(value) {
+                input.extend_from_slice(&encoded);
+            }
+            has_payload = true;
+        }
+    }
+    if !has_payload {
+        if let Ok(encoded) = serde_json::to_vec(message) {
+            input.extend_from_slice(&encoded);
+        }
+    }
+    hash_bytes(&input)
+}
+
+fn longest_ordered_overlap(previous: &VecDeque<String>, current: &[String]) -> usize {
+    let previous = previous.iter().collect::<Vec<_>>();
+    let mut best = 0usize;
+    for previous_start in 0..previous.len() {
+        for current_start in 0..current.len() {
+            let mut length = 0usize;
+            while previous_start + length < previous.len()
+                && current_start + length < current.len()
+                && previous[previous_start + length] == &current[current_start + length]
+            {
+                length += 1;
+            }
+            best = best.max(length);
+        }
+    }
+    best
 }
 
 fn content_bytes(value: Option<&Value>) -> Option<Vec<u8>> {
@@ -301,14 +469,12 @@ fn content_bytes(value: Option<&Value>) -> Option<Vec<u8>> {
     }
 }
 
-fn role_matches(value: Option<&Value>, expected: &str) -> bool {
-    value
-        .and_then(Value::as_str)
-        .is_some_and(|role| role.eq_ignore_ascii_case(expected))
+fn is_system_role_name(role: &str) -> bool {
+    role_matches_str(role, "system") || role_matches_str(role, "developer")
 }
 
-fn is_system_role(value: Option<&Value>) -> bool {
-    role_matches(value, "system") || role_matches(value, "developer")
+fn role_matches_str(role: &str, expected: &str) -> bool {
+    role.eq_ignore_ascii_case(expected)
 }
 
 fn string_value(value: Option<&Value>) -> Option<String> {
@@ -409,14 +575,191 @@ mod tests {
             &json!({
                 "input": [
                     {"role":"user","content":"different opening question"},
-                    {"role":"assistant","content":"answer"},
-                    {"role":"user","content":"follow up"}
+                    {"role":"assistant","content":"different answer"},
+                    {"role":"user","content":"different follow up"}
                 ]
             }),
             &client_headers,
             "responses",
         );
         assert_ne!(first.key, other.key);
+    }
+
+    #[test]
+    fn harness_prefix_separates_sessions_with_same_first_message() {
+        let registry = SessionRegistry::default();
+        let client_headers = headers(
+            "deepseek-harness/0.2.2-rc.1 (+https://github.com/deepseek-ai/deepseek-harness)",
+        );
+        let first = registry.resolve(
+            &json!({
+                "messages": [
+                    {"role":"system","content":"system prompt"},
+                    {"role":"user","content":"你好"},
+                    {"role":"user","content":"runtime context A"},
+                    {"role":"user","content":"time A"},
+                    {"role":"user","content":"你好了"}
+                ]
+            }),
+            &client_headers,
+            "chat",
+        );
+        let follow_up = registry.resolve(
+            &json!({
+                "messages": [
+                    {"role":"system","content":"system prompt"},
+                    {"role":"user","content":"你好"},
+                    {"role":"user","content":"runtime context A"},
+                    {"role":"user","content":"time A"},
+                    {"role":"user","content":"你好了"},
+                    {"role":"assistant","content":"answer"},
+                    {"role":"user","content":"接下来做什么"}
+                ]
+            }),
+            &client_headers,
+            "chat",
+        );
+        assert_eq!(first.key, follow_up.key);
+        assert_ne!(first.task_id, follow_up.task_id);
+
+        let other_session = registry.resolve(
+            &json!({
+                "messages": [
+                    {"role":"system","content":"system prompt"},
+                    {"role":"user","content":"你好"},
+                    {"role":"user","content":"runtime context B"},
+                    {"role":"user","content":"time B"},
+                    {"role":"user","content":"你好了"}
+                ]
+            }),
+            &client_headers,
+            "chat",
+        );
+        assert_ne!(first.key, other_session.key);
+    }
+
+    #[test]
+    fn compacted_history_recovers_session_by_recent_overlap() {
+        let registry = SessionRegistry::default();
+        let client_headers = headers("deepseek-harness/0.2.2-rc.1");
+        let original = registry.resolve(
+            &json!({
+                "messages": [
+                    {"role":"user","content":"u1"},
+                    {"role":"assistant","content":"a1"},
+                    {"role":"user","content":"u2"},
+                    {"role":"assistant","content":"a2"},
+                    {"role":"user","content":"u3"}
+                ]
+            }),
+            &client_headers,
+            "chat",
+        );
+        let compacted = registry.resolve(
+            &json!({
+                "messages": [
+                    {"role":"assistant","content":"a2"},
+                    {"role":"user","content":"u3"},
+                    {"role":"assistant","content":"a3"},
+                    {"role":"user","content":"u4"}
+                ]
+            }),
+            &client_headers,
+            "chat",
+        );
+        assert_eq!(original.key, compacted.key);
+
+        let unrelated = registry.resolve(
+            &json!({
+                "messages": [
+                    {"role":"assistant","content":"x"},
+                    {"role":"user","content":"y"}
+                ]
+            }),
+            &client_headers,
+            "chat",
+        );
+        assert_ne!(original.key, unrelated.key);
+    }
+
+    #[test]
+    fn overlap_chooses_longest_then_most_recent_candidate() {
+        let registry = SessionRegistry::default();
+        let client_headers = headers("deepseek-harness/0.2.2-rc.1");
+        let longest = registry.resolve(
+            &json!({
+                "prompt_cache_key":"longest",
+                "messages": [
+                    {"role":"user","content":"common1"},
+                    {"role":"user","content":"common2"},
+                    {"role":"user","content":"common3"}
+                ]
+            }),
+            &client_headers,
+            "chat",
+        );
+        let shorter = registry.resolve(
+            &json!({
+                "prompt_cache_key":"shorter",
+                "messages": [
+                    {"role":"user","content":"common1"},
+                    {"role":"user","content":"common2"}
+                ]
+            }),
+            &client_headers,
+            "chat",
+        );
+        let resolved = registry.resolve(
+            &json!({
+                "messages": [
+                    {"role":"user","content":"summary"},
+                    {"role":"user","content":"common1"},
+                    {"role":"user","content":"common2"},
+                    {"role":"user","content":"common3"}
+                ]
+            }),
+            &client_headers,
+            "chat",
+        );
+        assert_eq!(resolved.key, longest.key);
+        assert_ne!(resolved.key, shorter.key);
+
+        let older = registry.resolve(
+            &json!({
+                "prompt_cache_key":"older",
+                "messages": [
+                    {"role":"user","content":"tie1"},
+                    {"role":"user","content":"tie2"}
+                ]
+            }),
+            &client_headers,
+            "chat",
+        );
+        std::thread::sleep(Duration::from_millis(2));
+        let newer = registry.resolve(
+            &json!({
+                "prompt_cache_key":"newer",
+                "messages": [
+                    {"role":"user","content":"tie1"},
+                    {"role":"user","content":"tie2"}
+                ]
+            }),
+            &client_headers,
+            "chat",
+        );
+        let tied = registry.resolve(
+            &json!({
+                "messages": [
+                    {"role":"user","content":"different summary"},
+                    {"role":"user","content":"tie1"},
+                    {"role":"user","content":"tie2"}
+                ]
+            }),
+            &client_headers,
+            "chat",
+        );
+        assert_eq!(tied.key, newer.key);
+        assert_ne!(tied.key, older.key);
     }
 
     #[test]
