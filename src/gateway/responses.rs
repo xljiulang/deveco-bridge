@@ -4,7 +4,7 @@ use super::router::{
 };
 use super::session::{SessionIdentity, SessionRegistry};
 use super::state::GatewayState;
-use super::upstream::decode_upstream_sse_error;
+use super::upstream::{decode_upstream_sse_error, header_map_to_btree};
 use super::GatewayError;
 use axum::body::{Body, Bytes};
 use axum::http::{header, HeaderValue, Response};
@@ -27,6 +27,7 @@ pub(super) async fn handle_responses(
     body: Body,
 ) -> Result<Response<Body>, GatewayError> {
     let mut request_log = RequestLog::new(Arc::clone(&state.logger), "responses");
+    let client_headers = header_map_to_btree(&headers);
     let bytes = read_body(body).await?;
     let mut request: Value =
         serde_json::from_slice(&bytes).map_err(|error| GatewayError::InvalidRequest {
@@ -63,7 +64,13 @@ pub(super) async fn handle_responses(
     ensure_stream_usage(&mut chat);
     request_log.announce();
     let upstream = state
-        .send_chat(&chat, session.clone(), "responses", request_log)
+        .send_chat(
+            &chat,
+            session.clone(),
+            "responses",
+            request_log,
+            client_headers,
+        )
         .await?;
     if downstream_stream {
         Ok(responses_stream(

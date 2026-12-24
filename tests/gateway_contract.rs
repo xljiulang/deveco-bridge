@@ -910,7 +910,7 @@ async fn second_rejected_access_token_marks_account_expired() {
 }
 
 #[tokio::test]
-async fn trace_all_policy_records_redacted_gateway_exchange() {
+async fn trace_all_policy_records_full_headers_and_gateway_exchange() {
     let upstream = MockServer::start().await;
     let temp = tempfile::tempdir().unwrap();
     let accounts = Arc::new(AccountService::with_store(AccountStore::new(
@@ -957,6 +957,8 @@ async fn trace_all_policy_records_redacted_gateway_exchange() {
         ))
         .bearer_auth("client-secret")
         .header("cookie", "sid=cookie-secret")
+        .header("user-agent", "deepseek-harness/0.2.2")
+        .header("x-session-affinity", "harness-session")
         .json(&json!({
             "model": "DeepSeek-V4.1-Flash-1017",
             "stream": false,
@@ -976,10 +978,62 @@ async fn trace_all_policy_records_redacted_gateway_exchange() {
         std::fs::read_to_string(paths.request).unwrap(),
         std::fs::read_to_string(paths.response).unwrap()
     );
-    assert!(!text.contains("upstream-secret"));
-    assert!(!text.contains("client-secret"));
-    assert!(!text.contains("cookie-secret"));
+    assert!(text.contains("CLIENT REQUEST HEADERS"));
+    assert!(text.contains("UPSTREAM REQUEST HEADERS"));
+    assert!(text.contains("authorization: Bearer client-secret"));
+    assert!(text.contains("cookie: sid=cookie-secret"));
+    assert!(text.contains("user-agent: deepseek-harness/0.2.2"));
+    assert!(text.contains("x-session-affinity: harness-session"));
+    assert!(text.contains("authorization: Bearer upstream-secret"));
+    assert!(text.contains("Session-Id: ses_"));
+    assert!(text.contains("x-deveco-session: ses_"));
+    assert!(text.contains("Chat-Id: "));
+    assert!(text.contains("x-deveco-task: msg_"));
+    assert!(text.contains("x-deveco-client: deveco-code@0.3.1-stable"));
+    assert!(text.contains("User-Agent: deveco/0.3.1-stable"));
+    assert!(text.contains("lang: en"));
     assert!(text.contains("OK"));
+    gateway.stop().await;
+}
+
+#[tokio::test]
+async fn trace_records_client_and_upstream_headers_on_failure() {
+    let upstream = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/sse/codeGenie/maas/v2/chat/completions"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+            "errorMsg": "bad upstream request"
+        })))
+        .mount(&upstream)
+        .await;
+    let (gateway, base, _logger, trace_store, _temp) =
+        start_gateway_with_trace_url(upstream.uri()).await;
+
+    let response = reqwest::Client::new()
+        .post(format!("{base}/chat/completions"))
+        .bearer_auth("client-failure")
+        .header("x-session-affinity", "failure-session")
+        .json(&json!({
+            "model": "DeepSeek-V4.1-Flash-1017",
+            "stream": false,
+            "messages": [{"role":"user","content":"fail trace"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 400);
+    let _ = response.text().await.unwrap();
+
+    let traces = trace_store.list(10).unwrap();
+    assert_eq!(traces.len(), 1);
+    let path = trace_store.record_paths(&traces[0].id).unwrap().request;
+    let text = std::fs::read_to_string(path).unwrap();
+    assert!(text.contains("CLIENT REQUEST HEADERS"));
+    assert!(text.contains("authorization: Bearer client-failure"));
+    assert!(text.contains("x-session-affinity: failure-session"));
+    assert!(text.contains("UPSTREAM REQUEST HEADERS"));
+    assert!(text.contains("authorization: Bearer upstream-access"));
+    assert!(text.contains("Session-Id: ses_"));
     gateway.stop().await;
 }
 

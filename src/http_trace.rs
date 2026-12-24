@@ -1,4 +1,4 @@
-//! Redacted, bounded HTTP request/response traces.
+//! Local HTTP request/response traces.
 
 use crate::logging::redact_secrets;
 use crate::settings::HttpLogFilter;
@@ -23,6 +23,7 @@ pub struct HttpTraceRecord {
     pub elapsed_ms: u64,
     pub status: u16,
     pub result: String,
+    pub client_headers: BTreeMap<String, String>,
     pub request_headers: BTreeMap<String, String>,
     pub request_body: Vec<u8>,
     pub request_truncated: bool,
@@ -88,22 +89,21 @@ impl HttpTraceStore {
         }
         let id = validate_id(&record.id)?;
         std::fs::create_dir_all(&self.root).map_err(|error| error.to_string())?;
-        let request = sanitize_headers(&record.request_headers);
-        let response = sanitize_headers(&record.response_headers);
         let request_body = String::from_utf8_lossy(&record.request_body);
         let response_body = String::from_utf8_lossy(&record.response_body);
         let request_text = format!(
-            "{} {} HTTP/1.1\r\n{}\r\n{}\r\n{}",
+            "CLIENT REQUEST HEADERS\r\n{}\r\nUPSTREAM REQUEST HEADERS\r\n{} {} HTTP/1.1\r\n{}\r\n{}\r\n{}",
+            format_headers(&record.client_headers),
             record.method,
             record.path,
-            format_headers(&request),
+            format_headers(&record.request_headers),
             format_headers(&request_headers_content_length(&record.request_body)),
             redact_secrets(&request_body)
         );
         let response_text = format!(
             "HTTP/1.1 {}\r\n{}\r\n{}\r\n{}",
             record.status,
-            format_headers(&response),
+            format_headers(&record.response_headers),
             format_headers(&request_headers_content_length(&record.response_body)),
             redact_secrets(&response_body)
         );
@@ -146,7 +146,9 @@ impl HttpTraceStore {
                 summaries.push(summary);
             }
         }
-        summaries.sort_by(|left: &HttpTraceSummary, right| right.started_at.cmp(&left.started_at));
+        summaries.sort_by(|left: &HttpTraceSummary, right: &HttpTraceSummary| {
+            right.started_at.cmp(&left.started_at)
+        });
         summaries.truncate(limit);
         Ok(summaries)
     }
@@ -221,25 +223,6 @@ fn validate_id(id: &str) -> Result<&str, String> {
         return Err("无效的 HTTP Trace ID".to_string());
     }
     Ok(id)
-}
-
-fn sanitize_headers(headers: &BTreeMap<String, String>) -> BTreeMap<String, String> {
-    headers
-        .iter()
-        .map(|(name, value)| {
-            let lower = name.to_ascii_lowercase();
-            let sensitive = lower.contains("authorization")
-                || lower.contains("cookie")
-                || lower.contains("api-key")
-                || lower.contains("token");
-            let value = if sensitive {
-                "[REDACTED]".to_string()
-            } else {
-                redact_secrets(value)
-            };
-            (name.clone(), value)
-        })
-        .collect()
 }
 
 fn request_headers_content_length(body: &[u8]) -> BTreeMap<String, String> {

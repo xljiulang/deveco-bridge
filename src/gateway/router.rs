@@ -1,4 +1,5 @@
 use super::state::GatewayState;
+use super::upstream::header_map_to_btree;
 use super::{request_log::RequestLog, responses, GatewayError};
 use crate::deveco_api::ModelSummary;
 use axum::body::{to_bytes, Body};
@@ -129,6 +130,7 @@ async fn handle_chat_inner(
     body: Body,
 ) -> Result<Response<Body>, GatewayError> {
     let mut request_log = RequestLog::new(Arc::clone(&state.logger), "chat");
+    let client_headers = header_map_to_btree(&headers);
     let bytes = read_body(body).await?;
     let mut request: Value =
         serde_json::from_slice(&bytes).map_err(|error| GatewayError::InvalidRequest {
@@ -148,7 +150,7 @@ async fn handle_chat_inner(
     ensure_stream_usage(&mut request);
     request_log.announce();
     let upstream = state
-        .send_chat(&request, session, "chat", request_log)
+        .send_chat(&request, session, "chat", request_log, client_headers)
         .await?;
     if downstream_stream {
         Ok(upstream.passthrough())

@@ -13,6 +13,14 @@ fn record(status: u16, result: &str) -> HttpTraceRecord {
         elapsed_ms: 123,
         status,
         result: result.to_string(),
+        client_headers: BTreeMap::from([
+            (
+                "Authorization".to_string(),
+                "Bearer client-secret".to_string(),
+            ),
+            ("Cookie".to_string(), "sid=client-cookie".to_string()),
+            ("x-session-id".to_string(), "client-session".to_string()),
+        ]),
         request_headers: BTreeMap::from([
             (
                 "Authorization".to_string(),
@@ -24,17 +32,17 @@ fn record(status: u16, result: &str) -> HttpTraceRecord {
         ]),
         request_body: b"{\"prompt\":\"Authorization: Bearer body-secret\"}".to_vec(),
         request_truncated: false,
-        response_headers: BTreeMap::from([(
-            "content-type".to_string(),
-            "text/event-stream".to_string(),
-        )]),
+        response_headers: BTreeMap::from([
+            ("content-type".to_string(), "text/event-stream".to_string()),
+            ("set-cookie".to_string(), "sid=response-cookie".to_string()),
+        ]),
         response_body: b"data: {\"content\":\"OK\"}\n\ndata: [DONE]\n".to_vec(),
         response_truncated: false,
     }
 }
 
 #[test]
-fn all_policy_writes_redacted_request_response_and_summary() {
+fn all_policy_writes_full_headers_and_redacted_bodies() {
     let temp = tempfile::tempdir().unwrap();
     let store = HttpTraceStore::new(temp.path());
 
@@ -50,15 +58,23 @@ fn all_policy_writes_redacted_request_response_and_summary() {
     let paths = store.record_paths("trace-1").unwrap();
     assert!(paths.request.exists());
     assert!(paths.response.exists());
-    let all_text = format!(
-        "{}{}",
-        std::fs::read_to_string(paths.request).unwrap(),
-        std::fs::read_to_string(paths.response).unwrap()
-    );
-    for secret in ["disk-secret", "cookie-secret", "api-secret", "body-secret"] {
-        assert!(!all_text.contains(secret));
+    let request_text = std::fs::read_to_string(&paths.request).unwrap();
+    let response_text = std::fs::read_to_string(&paths.response).unwrap();
+    assert!(request_text.contains("CLIENT REQUEST HEADERS"));
+    assert!(request_text.contains("UPSTREAM REQUEST HEADERS"));
+    for value in [
+        "Bearer client-secret",
+        "sid=client-cookie",
+        "client-session",
+        "Bearer disk-secret",
+        "sid=cookie-secret",
+        "api-secret",
+    ] {
+        assert!(request_text.contains(value), "missing raw header: {value}");
     }
-    assert!(all_text.contains("[REDACTED]"));
+    assert!(response_text.contains("set-cookie: sid=response-cookie"));
+    assert!(!request_text.contains("body-secret"));
+    assert!(request_text.contains("[REDACTED]"));
 }
 
 #[test]

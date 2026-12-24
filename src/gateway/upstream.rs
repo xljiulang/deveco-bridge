@@ -365,6 +365,7 @@ impl GatewayState {
         session: SessionIdentity,
         protocol: &str,
         mut request_log: RequestLog,
+        client_headers: BTreeMap<String, String>,
     ) -> Result<UpstreamResponse, GatewayError> {
         let mut issued = self.ensure_token().await?;
         let model = request
@@ -391,11 +392,17 @@ impl GatewayState {
                     .to_ascii_lowercase()
                     .starts_with("text/event-stream")
             {
-                let trace = self.trace_collector(
+                let upstream_headers = upstream_trace_headers(&issued.token, &session);
+                let trace_context = TraceContext {
                     protocol,
+                    request_body: &request_body,
+                    client_headers: &client_headers,
+                    request_headers: &upstream_headers,
+                };
+                let trace = self.trace_collector(
                     status.as_u16(),
-                    &request_body,
                     response.headers(),
+                    &trace_context,
                     Some(request_log),
                 );
                 return Ok(UpstreamResponse {
@@ -423,12 +430,18 @@ impl GatewayState {
                 self.logger
                     .log("warn", "华为登录已失效：刷新后的访问令牌仍被上游拒绝");
             }
-            self.record_failed_trace(
+            let upstream_headers = upstream_trace_headers(&issued.token, &session);
+            let trace_context = TraceContext {
                 protocol,
-                &request_body,
+                request_body: &request_body,
+                client_headers: &client_headers,
+                request_headers: &upstream_headers,
+            };
+            self.record_failed_trace(
                 status_code,
                 &content_type,
                 &body,
+                &trace_context,
                 request_log,
             );
             if matches!(error, DevEcoApiError::Remote { status: 200, .. }) {
@@ -518,22 +531,15 @@ impl GatewayState {
         request: &Value,
         session: &SessionIdentity,
     ) -> Result<reqwest::Response, reqwest::Error> {
-        self.client
+        let mut builder = self
+            .client
             .http()
             .post(format!("{}{}", self.client.base_url(), CHAT_PATH))
-            .bearer_auth(token)
-            .header(header::USER_AGENT, format!("deveco/{PLUGIN_VERSION}"))
-            .header(header::CONTENT_TYPE, "application/json")
-            .header(header::ACCEPT, "text/event-stream")
-            .header("x-deveco-task", &session.task_id)
-            .header("x-deveco-session", &session.session_id)
-            .header("Session-Id", &session.session_id)
-            .header("Chat-Id", &session.chat_id)
-            .header("x-deveco-client", format!("deveco-code@{PLUGIN_VERSION}"))
-            .header("lang", "en")
-            .json(request)
-            .send()
-            .await
+            .bearer_auth(token);
+        for (name, value) in chat_request_header_pairs(session) {
+            builder = builder.header(name, value);
+        }
+        builder.json(request).send().await
     }
 
     pub(super) async fn aggregate(
@@ -553,16 +559,11 @@ impl GatewayState {
 
     fn trace_collector(
         &self,
-        protocol: &str,
         status: u16,
-        request_body: &[u8],
         response_headers: &reqwest::header::HeaderMap,
+        context: &TraceContext<'_>,
         request_log: Option<RequestLog>,
     ) -> TraceCollector {
-        let request_headers = BTreeMap::from([
-            ("content-type".to_string(), "application/json".to_string()),
-            ("authorization".to_string(), "Bearer [REDACTED]".to_string()),
-        ]);
         TraceCollector {
             store: self.trace_store.clone(),
             policy: self.trace_policy.load(Ordering::SeqCst) == 1,
@@ -570,19 +571,20 @@ impl GatewayState {
                 id: Alphanumeric.sample_string(&mut rand::thread_rng(), 24),
                 started_at: chrono::Local::now().to_rfc3339(),
                 method: "POST".to_string(),
-                path: if protocol == "responses" {
+                path: if context.protocol == "responses" {
                     "/v1/responses".to_string()
                 } else {
                     "/v1/chat/completions".to_string()
                 },
-                protocol: protocol.to_string(),
+                protocol: context.protocol.to_string(),
                 stream: true,
                 elapsed_ms: 0,
                 status,
                 result: "in_progress".to_string(),
-                request_headers,
-                request_body: request_body.to_vec(),
-                request_truncated: request_body.len() > STREAM_LIMIT,
+                client_headers: context.client_headers.clone(),
+                request_headers: context.request_headers.clone(),
+                request_body: context.request_body.to_vec(),
+                request_truncated: context.request_body.len() > STREAM_LIMIT,
                 response_headers: header_map_to_btree(response_headers),
                 response_body: Vec::new(),
                 response_truncated: false,
@@ -599,22 +601,27 @@ impl GatewayState {
 
     fn record_failed_trace(
         &self,
-        protocol: &str,
-        request_body: &[u8],
         status: u16,
         content_type: &str,
         body: &str,
+        context: &TraceContext<'_>,
         request_log: RequestLog,
     ) {
         let mut headers = reqwest::header::HeaderMap::new();
         if let Ok(value) = reqwest::header::HeaderValue::from_str(content_type) {
             headers.insert(reqwest::header::CONTENT_TYPE, value);
         }
-        let mut trace =
-            self.trace_collector(protocol, status, request_body, &headers, Some(request_log));
+        let mut trace = self.trace_collector(status, &headers, context, Some(request_log));
         trace.append(body.as_bytes());
         trace.finish("failed");
     }
+}
+
+struct TraceContext<'a> {
+    protocol: &'a str,
+    request_body: &'a [u8],
+    client_headers: &'a BTreeMap<String, String>,
+    request_headers: &'a BTreeMap<String, String>,
 }
 
 pub async fn aggregate_response(
@@ -844,13 +851,43 @@ impl Drop for TraceCollector {
     }
 }
 
-fn header_map_to_btree(headers: &reqwest::header::HeaderMap) -> BTreeMap<String, String> {
+fn chat_request_header_pairs(session: &SessionIdentity) -> Vec<(&'static str, String)> {
+    vec![
+        ("User-Agent", format!("deveco/{PLUGIN_VERSION}")),
+        ("Content-Type", "application/json".to_string()),
+        ("Accept", "text/event-stream".to_string()),
+        ("x-deveco-task", session.task_id.clone()),
+        ("x-deveco-session", session.session_id.clone()),
+        ("Session-Id", session.session_id.clone()),
+        ("Chat-Id", session.chat_id.clone()),
+        ("x-deveco-client", format!("deveco-code@{PLUGIN_VERSION}")),
+        ("lang", "en".to_string()),
+    ]
+}
+
+fn upstream_trace_headers(token: &str, session: &SessionIdentity) -> BTreeMap<String, String> {
+    let mut headers = BTreeMap::new();
+    headers.insert("authorization".to_string(), format!("Bearer {token}"));
+    for (name, value) in chat_request_header_pairs(session) {
+        headers.insert(name.to_string(), value);
+    }
     headers
-        .iter()
-        .filter_map(|(name, value)| {
-            Some((name.as_str().to_string(), value.to_str().ok()?.to_string()))
-        })
-        .collect()
+}
+
+pub(super) fn header_map_to_btree(headers: &axum::http::HeaderMap) -> BTreeMap<String, String> {
+    let mut output = BTreeMap::new();
+    for (name, value) in headers {
+        let name = name.as_str().to_string();
+        let value = String::from_utf8_lossy(value.as_bytes()).into_owned();
+        output
+            .entry(name)
+            .and_modify(|existing: &mut String| {
+                existing.push_str(", ");
+                existing.push_str(&value);
+            })
+            .or_insert(value);
+    }
+    output
 }
 
 fn is_retryable_upstream_status(status: reqwest::StatusCode) -> bool {
@@ -889,6 +926,7 @@ mod tests {
                 elapsed_ms: 0,
                 status: 500,
                 result: "in_progress".to_string(),
+                client_headers: BTreeMap::new(),
                 request_headers: BTreeMap::new(),
                 request_body: b"{}".to_vec(),
                 request_truncated: false,
@@ -972,5 +1010,21 @@ mod tests {
         assert!(messages[1].starts_with(
             "gateway request interrupted; protocol=responses model=GLM-5.3 stream=false status=500 result=client_disconnected"
         ));
+    }
+
+    #[test]
+    fn header_snapshot_preserves_duplicate_values() {
+        let mut headers = axum::http::HeaderMap::new();
+        headers.append("x-session-id", "first".parse().unwrap());
+        headers.append("x-session-id", "second".parse().unwrap());
+        headers.insert("User-Agent", "deepseek-harness/0.2.2".parse().unwrap());
+
+        let snapshot = header_map_to_btree(&headers);
+
+        assert_eq!(snapshot.get("x-session-id").unwrap(), "first, second");
+        assert_eq!(
+            snapshot.get("user-agent").unwrap(),
+            "deepseek-harness/0.2.2"
+        );
     }
 }
