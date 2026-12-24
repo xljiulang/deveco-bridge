@@ -22,6 +22,7 @@ pub(super) struct SessionIdentity {
     pub key: String,
     pub session_id: String,
     pub chat_id: String,
+    pub project_id: String,
     pub task_id: String,
 }
 
@@ -29,11 +30,13 @@ impl SessionIdentity {
     fn new(key: String, session_id: String) -> Self {
         let chat_digest = Sha256::digest(format!("chat:{key}").as_bytes());
         let chat_id = encode_hex(&chat_digest[..16]);
+        let project_id = project_id_from_session_id(&session_id);
         let task_id = generate_prefixed_id("msg", false);
         Self {
             key,
             session_id,
             chat_id,
+            project_id,
             task_id,
         }
     }
@@ -566,6 +569,11 @@ fn encode_id_timestamp(timestamp_ms: u64, sequence: u64, descending: bool) -> St
     format!("{:012x}", encoded & ((1u64 << 48) - 1))
 }
 
+fn project_id_from_session_id(session_id: &str) -> String {
+    let digest = Sha256::digest(format!("project:{session_id}").as_bytes());
+    encode_hex(&digest[..20])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -695,6 +703,7 @@ mod tests {
             "chat",
         );
         assert_ne!(first.key, other_session.key);
+        assert_ne!(first.project_id, other_session.project_id);
     }
 
     #[test]
@@ -903,6 +912,7 @@ mod tests {
         let after = chrono::Utc::now().timestamp_millis().max(0) as u64;
         assert_eq!(first.session_id, second.session_id);
         assert_eq!(first.chat_id, second.chat_id);
+        assert_eq!(first.project_id, second.project_id);
         assert_ne!(first.task_id, second.task_id);
         assert!(first.session_id.starts_with("ses_"));
         assert_eq!(first.session_id.len(), 30);
@@ -925,6 +935,11 @@ mod tests {
         assert!(first.task_id[16..]
             .chars()
             .all(|character| character.is_ascii_alphanumeric()));
+        assert_eq!(first.project_id.len(), 40);
+        assert!(first
+            .project_id
+            .chars()
+            .all(|character| character.is_ascii_hexdigit() && !character.is_ascii_uppercase()));
 
         let modulus = 1u64 << 36;
         let session_timestamp = decode_id_timestamp(&first.session_id, true);
@@ -943,6 +958,19 @@ mod tests {
         let task_second = encode_id_timestamp(1_798_090_000_000, 2, false);
         assert_ne!(first, second);
         assert_ne!(task_first, task_second);
+    }
+
+    #[test]
+    fn derives_project_id_from_session_id() {
+        let first = project_id_from_session_id("ses_one");
+        let second = project_id_from_session_id("ses_one");
+        let other = project_id_from_session_id("ses_two");
+        assert_eq!(first, second);
+        assert_ne!(first, other);
+        assert_eq!(first.len(), 40);
+        assert!(first
+            .chars()
+            .all(|character| character.is_ascii_hexdigit() && !character.is_ascii_uppercase()));
     }
 
     fn decode_id_timestamp(value: &str, descending: bool) -> u64 {

@@ -874,6 +874,7 @@ fn chat_request_header_pairs(session: &SessionIdentity) -> Vec<(&'static str, St
         ("x-deveco-session", session.session_id.clone()),
         ("Session-Id", session.session_id.clone()),
         ("Chat-Id", session.chat_id.clone()),
+        ("x-deveco-project", session.project_id.clone()),
         ("x-deveco-client", format!("deveco-code@{PLUGIN_VERSION}")),
         ("lang", "en".to_string()),
     ]

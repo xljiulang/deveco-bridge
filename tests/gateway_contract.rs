@@ -320,6 +320,10 @@ async fn chat_conversation_synthesizes_stable_deveco_session_headers() {
         header(first, "x-deveco-session")
     );
     assert_eq!(header(first, "chat-id"), header(second, "chat-id"));
+    assert_eq!(
+        header(first, "x-deveco-project"),
+        header(second, "x-deveco-project")
+    );
     assert_ne!(
         header(first, "x-deveco-task"),
         header(second, "x-deveco-task")
@@ -330,6 +334,11 @@ async fn chat_conversation_synthesizes_stable_deveco_session_headers() {
         .chars()
         .all(|character| character.is_ascii_hexdigit() && !character.is_ascii_uppercase()));
     assert!(header(first, "x-deveco-task").starts_with("msg_"));
+    let project_id = header(first, "x-deveco-project");
+    assert_eq!(project_id.len(), 40);
+    assert!(project_id
+        .chars()
+        .all(|character| character.is_ascii_hexdigit() && !character.is_ascii_uppercase()));
     assert_eq!(header(first, "x-deveco-client"), "deveco-code@0.3.1-stable");
     assert_eq!(header(first, "user-agent"), "deveco/0.3.1-stable");
     assert_eq!(header(first, "lang"), "en");
@@ -618,6 +627,10 @@ async fn responses_previous_response_id_reuses_synthesized_session() {
     assert_eq!(
         header(&requests[0], "chat-id"),
         header(&requests[1], "chat-id")
+    );
+    assert_eq!(
+        header(&requests[0], "x-deveco-project"),
+        header(&requests[1], "x-deveco-project")
     );
     assert_ne!(
         header(&requests[0], "x-deveco-task"),
@@ -989,6 +1002,7 @@ async fn trace_all_policy_records_full_headers_and_gateway_exchange() {
     assert!(text.contains("x-deveco-session: ses_"));
     assert!(text.contains("Chat-Id: "));
     assert!(text.contains("x-deveco-task: msg_"));
+    assert!(text.contains("x-deveco-project: "));
     assert!(text.contains("x-deveco-client: deveco-code@0.3.1-stable"));
     assert!(text.contains("User-Agent: deveco/0.3.1-stable"));
     assert!(text.contains("lang: en"));
