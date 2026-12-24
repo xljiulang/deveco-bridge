@@ -3,6 +3,7 @@ use super::router::{
     normalize_chat_roles, optional_header, read_body, request_model, validate_model,
 };
 use super::state::GatewayState;
+use super::upstream::decode_upstream_sse_error;
 use super::GatewayError;
 use axum::body::{Body, Bytes};
 use axum::http::{header, HeaderValue, Response};
@@ -82,6 +83,7 @@ struct StreamState {
     done: bool,
     bytes_received: usize,
     trace: Option<super::upstream::TraceCollector>,
+    event_name: Option<String>,
 }
 
 fn responses_stream(
@@ -105,6 +107,7 @@ fn responses_stream(
         done: false,
         bytes_received: 0,
         trace,
+        event_name: None,
     };
     let stream = futures_util::stream::unfold(state, |mut state| async move {
         loop {
@@ -142,10 +145,39 @@ fn responses_stream(
                         let end = consumed + relative + 1;
                         let line = String::from_utf8_lossy(&state.buffer[consumed..end]);
                         consumed = end;
-                        let Some(payload) = line.trim().strip_prefix("data:") else {
+                        let trimmed = line.trim_end_matches(['\r', '\n']);
+                        if trimmed.is_empty() {
+                            state.event_name = None;
+                            continue;
+                        }
+                        if let Some(event) = trimmed.strip_prefix("event:") {
+                            state.event_name = Some(event.trim().to_string());
+                            continue;
+                        }
+                        let Some(payload) = trimmed.strip_prefix("data:") else {
                             continue;
                         };
                         let payload = payload.trim();
+                        if payload.is_empty() {
+                            continue;
+                        }
+                        if let Some(error) =
+                            decode_upstream_sse_error(payload, state.event_name.as_deref())
+                        {
+                            if let Some(trace) = state.trace.as_mut() {
+                                trace.finish("failed");
+                            }
+                            let code = if error.rate_limited {
+                                "rate_limit_exceeded"
+                            } else {
+                                error.code.as_str()
+                            };
+                            for item in state.translator.fail(code, error.message) {
+                                state.pending.push_back(Ok(item));
+                            }
+                            state.done = true;
+                            break;
+                        }
                         if payload == "[DONE]" {
                             state.saw_done = true;
                             if let Some(trace) = state.trace.as_mut() {

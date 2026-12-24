@@ -40,6 +40,88 @@ fn sse_empty_legacy_function_call() -> String {
     .join("\n")
 }
 
+fn sse_upstream_session_limit() -> String {
+    [
+        "id: 0",
+        "data: ",
+        "event: error",
+        r#"data: {"error":{"message":"New session request rate exceeded. Please retry later or set up a custom model.","type":"UserSessionLimitExceeded","code":"403"}}"#,
+        "",
+        "",
+    ]
+    .join("\n")
+}
+
+fn sse_upstream_other_error() -> String {
+    [
+        "id: 0",
+        "data: ",
+        "event: error",
+        r#"data: {"error":{"message":"upstream quota exhausted","type":"UpstreamUnavailable","code":"upstream_unavailable"}}"#,
+        "",
+        "",
+    ]
+    .join("\n")
+}
+
+fn sse_text_with_empty_data() -> String {
+    [
+        "data: ",
+        r#"data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"DeepSeek-V4.1-Flash-1017","choices":[{"index":0,"delta":{"role":"assistant","content":"OK"},"finish_reason":null}]}"#,
+        "data: ",
+        r#"data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"DeepSeek-V4.1-Flash-1017","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"#,
+        "data: [DONE]",
+        "",
+    ]
+    .join("\n")
+}
+
+async fn mount_upstream_sse(upstream: &MockServer, body: String) {
+    Mock::given(method("POST"))
+        .and(path("/sse/codeGenie/maas/v2/chat/completions"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(body.into_bytes(), "text/event-stream"),
+        )
+        .mount(upstream)
+        .await;
+}
+
+async fn start_split_sse_upstream(
+    body: String,
+    splits: Vec<usize>,
+) -> (u16, tokio::task::JoinHandle<()>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let task = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut request = vec![0u8; 8192];
+        let _ = stream.read(&mut request).await;
+        let headers = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        stream.write_all(headers.as_bytes()).await.unwrap();
+        stream.flush().await.unwrap();
+
+        let body_bytes = body.as_bytes();
+        let mut start = 0usize;
+        for end in splits.into_iter().chain(std::iter::once(body_bytes.len())) {
+            let end = end.min(body_bytes.len());
+            if end > start {
+                stream.write_all(&body_bytes[start..end]).await.unwrap();
+                stream.flush().await.unwrap();
+                start = end;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+        stream.shutdown().await.ok();
+    });
+    (port, task)
+}
+
 async fn start_gateway() -> (MockServer, GatewayHandle, String) {
     let (upstream, gateway, base, _) = start_gateway_with_logger().await;
     (upstream, gateway, base)
@@ -748,6 +830,323 @@ async fn trace_all_policy_records_redacted_gateway_exchange() {
     assert!(!text.contains("client-secret"));
     assert!(!text.contains("cookie-secret"));
     assert!(text.contains("OK"));
+    gateway.stop().await;
+}
+
+async fn start_gateway_with_trace(
+    sse_body: String,
+) -> (
+    MockServer,
+    GatewayHandle,
+    String,
+    Arc<Logger>,
+    HttpTraceStore,
+    tempfile::TempDir,
+) {
+    let upstream = MockServer::start().await;
+    mount_upstream_sse(&upstream, sse_body).await;
+    let (gateway, base, logger, trace_store, temp) =
+        start_gateway_with_trace_url(upstream.uri()).await;
+    (upstream, gateway, base, logger, trace_store, temp)
+}
+
+async fn start_gateway_with_trace_url(
+    upstream_base_url: String,
+) -> (
+    GatewayHandle,
+    String,
+    Arc<Logger>,
+    HttpTraceStore,
+    tempfile::TempDir,
+) {
+    let temp = tempfile::tempdir().unwrap();
+    let accounts = Arc::new(AccountService::with_store(AccountStore::new(
+        temp.path().join("accounts.bin"),
+    )));
+    accounts
+        .complete_login(LoginResult {
+            user_id: "u-1".to_string(),
+            user_name: "alice".to_string(),
+            access_token: "upstream-access".to_string(),
+            refresh_token: "upstream-refresh".to_string(),
+            jwt_token: "header.payload.signature".to_string(),
+            expires_at: i64::MAX,
+            is_real_name: true,
+        })
+        .unwrap();
+    let logger = Arc::new(Logger::new(50));
+    let trace_store = HttpTraceStore::new(temp.path().join("trace"));
+    let gateway = GatewayHandle::start_with_trace(
+        accounts,
+        DevEcoClient::with_base_url(upstream_base_url),
+        ModelCatalog::fallback(),
+        GatewayConfig {
+            port: 0,
+            ..GatewayConfig::default()
+        },
+        Arc::clone(&logger),
+        trace_store.clone(),
+        HttpLogFilter::All,
+    )
+    .await
+    .unwrap();
+    let base = format!("http://127.0.0.1:{}/v1", gateway.port());
+    (gateway, base, logger, trace_store, temp)
+}
+
+#[tokio::test]
+async fn responses_stream_reports_upstream_session_limit_without_json_parse_error() {
+    let (_upstream, gateway, base, logger, trace_store, _temp) =
+        start_gateway_with_trace(sse_upstream_session_limit()).await;
+    let response = reqwest::Client::new()
+        .post(format!("{base}/responses"))
+        .json(&json!({
+            "model": "DeepSeek-V4.1-Flash-1017",
+            "input": "Say OK",
+            "stream": true
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let body = response.text().await.unwrap();
+    assert!(body.contains("event: response.failed"), "{body}");
+    assert!(body.contains("rate_limit_exceeded"), "{body}");
+    assert!(body.contains("New session request rate exceeded"), "{body}");
+    assert!(!body.contains("invalid upstream SSE JSON"), "{body}");
+
+    let messages = request_log_messages(&logger);
+    assert!(messages.iter().any(|message| message.starts_with(
+        "gateway request failed; protocol=responses model=DeepSeek-V4.1-Flash-1017 stream=true status=200 result=failed elapsed="
+    )));
+    let traces = trace_store.list(10).unwrap();
+    assert_eq!(traces.len(), 1);
+    assert_eq!(traces[0].result, "failed");
+    assert_eq!(traces[0].status, 200);
+    gateway.stop().await;
+}
+
+#[tokio::test]
+async fn non_stream_paths_return_429_for_upstream_session_limit() {
+    for (endpoint, body_json) in [
+        (
+            "/responses",
+            json!({"model": "DeepSeek-V4.1-Flash-1017", "input": "Say OK", "stream": false}),
+        ),
+        (
+            "/chat/completions",
+            json!({"model": "DeepSeek-V4.1-Flash-1017", "stream": false, "messages": [{"role":"user","content":"Say OK"}]}),
+        ),
+    ] {
+        let (_upstream, gateway, base, logger, _trace_store, _temp) =
+            start_gateway_with_trace(sse_upstream_session_limit()).await;
+        let response = reqwest::Client::new()
+            .post(format!("{base}{endpoint}"))
+            .json(&body_json)
+            .send()
+            .await
+            .unwrap();
+        let status = response.status();
+        let text = response.text().await.unwrap();
+        assert_eq!(status, 429, "endpoint={endpoint} body={text}");
+        let body: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(body["error"]["code"], "rate_limit_exceeded");
+        assert_eq!(body["error"]["retryable"], true);
+        assert!(body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("New session request rate exceeded"));
+        assert!(request_log_messages(&logger)
+            .iter()
+            .any(|message| message.contains("status=200 result=failed elapsed=")));
+        gateway.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn chat_stream_reports_upstream_session_limit_as_openai_error_event() {
+    let (_upstream, gateway, base, logger, _trace_store, _temp) =
+        start_gateway_with_trace(sse_upstream_session_limit()).await;
+    let response = reqwest::Client::new()
+        .post(format!("{base}/chat/completions"))
+        .json(&json!({
+            "model": "DeepSeek-V4.1-Flash-1017",
+            "stream": true,
+            "messages": [{"role":"user","content":"Say OK"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let body = response.text().await.unwrap();
+    assert!(body.contains("rate_limit_exceeded"), "{body}");
+    assert!(!body.contains("UserSessionLimitExceeded"), "{body}");
+    assert!(!body.contains("invalid upstream SSE JSON"), "{body}");
+    let mut events = body
+        .lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .filter(|payload| !payload.is_empty());
+    let error_event: Value = serde_json::from_str(events.next().unwrap()).unwrap();
+    assert_eq!(error_event["error"]["code"], "rate_limit_exceeded");
+    assert_eq!(error_event["error"]["retryable"], true);
+    assert!(error_event["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("New session request rate exceeded"));
+    assert_eq!(events.next(), Some("[DONE]"));
+    assert!(request_log_messages(&logger).iter().any(|message| message
+        .starts_with("gateway request failed; protocol=chat model=DeepSeek-V4.1-Flash-1017 stream=true status=200 result=failed elapsed=")));
+    gateway.stop().await;
+}
+
+#[tokio::test]
+async fn chat_stream_drops_upstream_error_frame_split_across_chunks() {
+    let upstream_body = sse_upstream_session_limit();
+    let event_split = upstream_body.find("event: error\n").unwrap() + "event: error\n".len();
+    let json_split = upstream_body.find("UserSessionLimitExceeded").unwrap() + "UserSession".len();
+    let (port, upstream_task) =
+        start_split_sse_upstream(upstream_body, vec![event_split, json_split]).await;
+    let (gateway, base, logger, trace_store, _temp) =
+        start_gateway_with_trace_url(format!("http://127.0.0.1:{port}")).await;
+
+    let response = reqwest::Client::new()
+        .post(format!("{base}/chat/completions"))
+        .json(&json!({
+            "model": "DeepSeek-V4.1-Flash-1017",
+            "stream": true,
+            "messages": [{"role":"user","content":"Say OK"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let body = response.text().await.unwrap();
+    assert!(!body.contains("id: 0"), "{body}");
+    assert!(!body.contains("event: error"), "{body}");
+    assert!(!body.contains("UserSessionLimitExceeded"), "{body}");
+
+    let events = body
+        .lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .filter(|payload| !payload.is_empty())
+        .collect::<Vec<_>>();
+    assert_eq!(events.len(), 2, "{body}");
+    let error_event: Value = serde_json::from_str(events[0]).unwrap();
+    assert_eq!(error_event["error"]["code"], "rate_limit_exceeded");
+    assert_eq!(error_event["error"]["retryable"], true);
+    assert!(error_event["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("New session request rate exceeded"));
+    assert_eq!(events[1], "[DONE]");
+    assert!(request_log_messages(&logger).iter().any(|message| message
+        .starts_with("gateway request failed; protocol=chat model=DeepSeek-V4.1-Flash-1017 stream=true status=200 result=failed elapsed=")));
+    let traces = trace_store.list(10).unwrap();
+    assert_eq!(traces.len(), 1);
+    assert_eq!(traces[0].result, "failed");
+    assert_eq!(traces[0].status, 200);
+
+    upstream_task.await.unwrap();
+    gateway.stop().await;
+}
+
+#[tokio::test]
+async fn chat_stream_preserves_normal_frame_split_across_chunks() {
+    let upstream_body = concat!(
+        r#"data: {"id":"chatcmpl-split","object":"chat.completion.chunk","created":1,"model":"DeepSeek-V4.1-Flash-1017","choices":[{"index":0,"delta":{"content":"recovered"},"finish_reason":"stop"}]}"#,
+        "\n\ndata: [DONE]\n\n"
+    )
+    .to_string();
+    let field_split = "data:".len();
+    let json_split = upstream_body.find("recovered").unwrap() + "reco".len();
+    let (port, upstream_task) =
+        start_split_sse_upstream(upstream_body.clone(), vec![field_split, json_split]).await;
+    let (gateway, base, logger, trace_store, _temp) =
+        start_gateway_with_trace_url(format!("http://127.0.0.1:{port}")).await;
+
+    let response = reqwest::Client::new()
+        .post(format!("{base}/chat/completions"))
+        .json(&json!({
+            "model": "DeepSeek-V4.1-Flash-1017",
+            "stream": true,
+            "messages": [{"role":"user","content":"Say OK"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let body = response.text().await.unwrap();
+    assert_eq!(body, upstream_body);
+    assert!(request_log_messages(&logger).iter().any(|message| message
+        .starts_with("gateway request completed; protocol=chat model=DeepSeek-V4.1-Flash-1017 stream=true status=200 result=completed elapsed=")));
+    let traces = trace_store.list(10).unwrap();
+    assert_eq!(traces.len(), 1);
+    assert_eq!(traces[0].result, "completed");
+
+    upstream_task.await.unwrap();
+    gateway.stop().await;
+}
+
+#[tokio::test]
+async fn empty_data_lines_do_not_break_normal_streams() {
+    let (upstream, gateway, base) = start_gateway().await;
+    mount_upstream_sse(&upstream, sse_text_with_empty_data()).await;
+
+    let responses = reqwest::Client::new()
+        .post(format!("{base}/responses"))
+        .json(&json!({
+            "model": "DeepSeek-V4.1-Flash-1017",
+            "input": "Say OK",
+            "stream": true
+        }))
+        .send()
+        .await
+        .unwrap();
+    let body = responses.text().await.unwrap();
+    assert!(body.contains("response.completed"), "{body}");
+
+    let chat = reqwest::Client::new()
+        .post(format!("{base}/chat/completions"))
+        .json(&json!({
+            "model": "DeepSeek-V4.1-Flash-1017",
+            "stream": false,
+            "messages": [{"role":"user","content":"Say OK"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(chat.status(), 200);
+    let chat_body: Value = chat.json().await.unwrap();
+    assert_eq!(chat_body["choices"][0]["message"]["content"], "OK");
+    gateway.stop().await;
+}
+
+#[tokio::test]
+async fn non_rate_limit_upstream_error_keeps_original_code_and_status() {
+    let (_upstream, gateway, base, _logger, _trace_store, _temp) =
+        start_gateway_with_trace(sse_upstream_other_error()).await;
+
+    let response = reqwest::Client::new()
+        .post(format!("{base}/responses"))
+        .json(&json!({
+            "model": "DeepSeek-V4.1-Flash-1017",
+            "input": "Say OK",
+            "stream": false
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 502);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["error"]["code"], "upstream_invalid_response");
+    assert!(body["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("upstream quota exhausted"));
+    assert!(!body["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("rate_limit_exceeded"));
     gateway.stop().await;
 }
 

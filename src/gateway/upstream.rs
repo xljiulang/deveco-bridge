@@ -7,6 +7,7 @@ use crate::settings::HttpLogFilter;
 use axum::body::Body;
 use axum::http::{header, HeaderValue, Response};
 use futures_util::StreamExt;
+use openai_compat::error::normalize_chat_error;
 use rand::distributions::{Alphanumeric, DistString};
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
@@ -21,6 +22,173 @@ const UPSTREAM_MAX_ATTEMPTS: usize = 3;
 const UPSTREAM_RETRY_DELAYS: [Duration; UPSTREAM_MAX_ATTEMPTS - 1] =
     [Duration::from_millis(500), Duration::from_secs(1)];
 
+pub(super) struct UpstreamSseError {
+    pub code: String,
+    pub error_type: String,
+    pub message: String,
+    pub rate_limited: bool,
+}
+
+pub(super) fn decode_upstream_sse_error(
+    payload: &str,
+    event_name: Option<&str>,
+) -> Option<UpstreamSseError> {
+    let payload = payload.trim();
+    if payload.is_empty() || payload == "[DONE]" {
+        return None;
+    }
+    let value: Value = serde_json::from_str(payload).ok()?;
+    let is_error_event = event_name == Some("error");
+    let error_field = value.get("error").filter(|error| !error.is_null());
+    let top_level_code = is_error_event
+        .then(|| value.get("errorCode").or_else(|| value.get("code")))
+        .flatten();
+    if !is_error_event && error_field.is_none() {
+        return None;
+    }
+    if error_field.is_none() && top_level_code.is_none() {
+        return None;
+    }
+    let info = normalize_chat_error(Some(&value));
+    let lower = format!("{} {}", info.message, info.error_type).to_ascii_lowercase();
+    let rate_limited = info.error_type == "UserSessionLimitExceeded"
+        || lower.contains("new session request rate exceeded")
+        || lower.contains("rate limit");
+    let (code, error_type) = if rate_limited {
+        (
+            "rate_limit_exceeded".to_string(),
+            "rate_limit_error".to_string(),
+        )
+    } else {
+        (
+            info.code.unwrap_or_else(|| "upstream_error".to_string()),
+            info.error_type,
+        )
+    };
+    Some(UpstreamSseError {
+        code,
+        error_type,
+        message: info.message,
+        rate_limited,
+    })
+}
+
+struct PassthroughState {
+    source: std::pin::Pin<
+        Box<dyn futures_util::Stream<Item = Result<bytes::Bytes, reqwest::Error>> + Send>,
+    >,
+    trace: Option<TraceCollector>,
+    done: bool,
+    line_buffer: Vec<u8>,
+    frame: Vec<u8>,
+    event_name: Option<String>,
+    frame_error: Option<UpstreamSseError>,
+    pending: VecDeque<Result<bytes::Bytes, std::io::Error>>,
+}
+
+impl PassthroughState {
+    fn ingest_line(&mut self, line: &[u8]) -> bool {
+        let line_text = String::from_utf8_lossy(line);
+        let trimmed = line_text.trim_end_matches(['\r', '\n']);
+        self.frame.extend_from_slice(line);
+        if self.frame.len() > STREAM_LIMIT {
+            self.fail_frame(
+                "upstream_error",
+                "upstream_error",
+                "upstream SSE frame exceeds 64 MiB".to_string(),
+                false,
+            );
+            return true;
+        }
+        if trimmed.is_empty() {
+            self.finish_frame();
+            return self.done;
+        }
+        if let Some(event) = trimmed.strip_prefix("event:") {
+            self.event_name = Some(event.trim().to_string());
+            return false;
+        }
+        if let Some(payload) = trimmed.strip_prefix("data:") {
+            let payload = payload.trim();
+            if !payload.is_empty() {
+                if let Some(error) = decode_upstream_sse_error(payload, self.event_name.as_deref())
+                {
+                    if self.frame_error.is_none() {
+                        self.frame_error = Some(error);
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    fn finish_frame(&mut self) {
+        if let Some(error) = self.frame_error.take() {
+            if let Some(mut trace) = self.trace.take() {
+                trace.finish("failed");
+            }
+            self.frame.clear();
+            self.event_name = None;
+            self.enqueue_error(
+                &error.code,
+                &error.error_type,
+                error.message,
+                error.rate_limited,
+            );
+            self.done = true;
+            return;
+        }
+        self.event_name = None;
+        if !self.frame.is_empty() {
+            self.pending
+                .push_back(Ok(bytes::Bytes::from(std::mem::take(&mut self.frame))));
+        }
+    }
+
+    fn finish_stream(&mut self) {
+        if !self.line_buffer.is_empty() {
+            let line = std::mem::take(&mut self.line_buffer);
+            if self.ingest_line(&line) {
+                return;
+            }
+        }
+        self.finish_frame();
+        if self.done {
+            return;
+        }
+        if let Some(mut trace) = self.trace.take() {
+            trace.finish("completed");
+        }
+        self.done = true;
+    }
+
+    fn fail_frame(&mut self, code: &str, error_type: &str, message: String, retryable: bool) {
+        if let Some(mut trace) = self.trace.take() {
+            trace.finish("failed");
+        }
+        self.frame.clear();
+        self.event_name = None;
+        self.frame_error = None;
+        self.enqueue_error(code, error_type, message, retryable);
+        self.done = true;
+    }
+
+    fn enqueue_error(&mut self, code: &str, error_type: &str, message: String, retryable: bool) {
+        let body = serde_json::json!({
+            "error": {
+                "message": message,
+                "type": error_type,
+                "param": null,
+                "code": code,
+                "retryable": retryable
+            }
+        });
+        self.pending.push_back(Ok(bytes::Bytes::from(format!(
+            "data: {body}\n\ndata: [DONE]\n\n"
+        ))));
+    }
+}
+
 pub struct UpstreamResponse {
     response: reqwest::Response,
     requested_model: String,
@@ -29,41 +197,66 @@ pub struct UpstreamResponse {
 
 impl UpstreamResponse {
     pub fn passthrough(self) -> Response<Body> {
-        struct StreamState {
-            source: std::pin::Pin<
-                Box<dyn futures_util::Stream<Item = Result<bytes::Bytes, reqwest::Error>> + Send>,
-            >,
-            trace: Option<TraceCollector>,
-            done: bool,
-        }
-        let state = StreamState {
+        let state = PassthroughState {
             source: Box::pin(self.response.bytes_stream()),
             trace: self.trace,
             done: false,
+            line_buffer: Vec::new(),
+            frame: Vec::new(),
+            event_name: None,
+            frame_error: None,
+            pending: VecDeque::new(),
         };
         let stream = futures_util::stream::unfold(state, |mut state| async move {
-            if state.done {
-                return None;
-            }
-            match state.source.next().await {
-                Some(Ok(chunk)) => {
-                    if let Some(trace) = state.trace.as_mut() {
-                        trace.append(&chunk);
-                    }
-                    Some((Ok(chunk), state))
+            loop {
+                if let Some(item) = state.pending.pop_front() {
+                    return Some((item, state));
                 }
-                Some(Err(error)) => {
-                    if let Some(mut trace) = state.trace.take() {
-                        trace.finish("stream_error");
-                    }
-                    state.done = true;
-                    Some((Err(std::io::Error::other(error.to_string())), state))
+                if state.done {
+                    return None;
                 }
-                None => {
-                    if let Some(mut trace) = state.trace.take() {
-                        trace.finish("completed");
+                match state.source.next().await {
+                    Some(Ok(chunk)) => {
+                        if let Some(trace) = state.trace.as_mut() {
+                            trace.append(&chunk);
+                        }
+                        state.line_buffer.extend_from_slice(&chunk);
+                        let mut consumed = 0;
+                        while let Some(relative) = state.line_buffer[consumed..]
+                            .iter()
+                            .position(|byte| *byte == b'\n')
+                        {
+                            let end = consumed + relative + 1;
+                            let line = state.line_buffer[consumed..end].to_vec();
+                            consumed = end;
+                            if state.ingest_line(&line) {
+                                break;
+                            }
+                        }
+                        if consumed > 0 {
+                            state.line_buffer.drain(..consumed);
+                        }
+                        if !state.done && state.line_buffer.len() > STREAM_LIMIT {
+                            state.fail_frame(
+                                "upstream_error",
+                                "upstream_error",
+                                "upstream SSE frame exceeds 64 MiB".to_string(),
+                                false,
+                            );
+                        }
                     }
-                    None
+                    Some(Err(error)) => {
+                        if let Some(mut trace) = state.trace.take() {
+                            trace.finish("stream_error");
+                        }
+                        state.done = true;
+                        return Some((Err(std::io::Error::other(error.to_string())), state));
+                    }
+                    None => {
+                        if !state.done {
+                            state.finish_stream();
+                        }
+                    }
                 }
             }
         });
@@ -349,6 +542,7 @@ pub async fn aggregate_response(
 ) -> Result<Value, GatewayError> {
     let mut chunks = response.bytes_stream();
     let mut buffer = Vec::new();
+    let mut event_name: Option<String> = None;
     let mut total = 0usize;
     let mut accumulator = openai_compat::chat::ChatCompletionAccumulator::default();
     let deadline = tokio::time::Instant::now() + timeout;
@@ -391,8 +585,34 @@ pub async fn aggregate_response(
         let mut consumed = 0;
         while let Some(relative) = buffer[consumed..].iter().position(|byte| *byte == b'\n') {
             let end = consumed + relative + 1;
+            let line = String::from_utf8_lossy(&buffer[consumed..end]).to_string();
+            let trimmed = line.trim_end_matches(['\r', '\n']);
+            if trimmed.is_empty() {
+                event_name = None;
+            } else if let Some(event) = trimmed.strip_prefix("event:") {
+                event_name = Some(event.trim().to_string());
+            }
+            let Some(payload) = trimmed.strip_prefix("data:") else {
+                consumed = end;
+                continue;
+            };
+            let payload = payload.trim();
+            if payload.is_empty() {
+                consumed = end;
+                continue;
+            }
+            if let Some(error) = decode_upstream_sse_error(payload, event_name.as_deref()) {
+                if let Some(trace) = trace.as_mut() {
+                    trace.finish("failed");
+                }
+                return Err(if error.rate_limited {
+                    GatewayError::Api(DevEcoApiError::RateLimited(error.message))
+                } else {
+                    GatewayError::InvalidUpstream(format!("{}: {}", error.code, error.message))
+                });
+            }
             if let Err(error) =
-                openai_compat::chat::process_sse_line(&mut accumulator, &buffer[consumed..end])
+                openai_compat::chat::process_sse_line(&mut accumulator, line.as_bytes())
             {
                 if let Some(trace) = trace.as_mut() {
                     trace.finish("failed");
@@ -416,7 +636,24 @@ pub async fn aggregate_response(
         }
     }
     if !buffer.is_empty() && !accumulator.saw_done() {
-        if let Err(error) = openai_compat::chat::process_sse_line(&mut accumulator, &buffer) {
+        let trimmed = String::from_utf8_lossy(&buffer)
+            .trim_end_matches(['\r', '\n'])
+            .to_string();
+        let payload = trimmed.strip_prefix("data:").unwrap_or("").trim();
+        if payload.is_empty() {
+            // Ignore trailing non-data SSE lines.
+        } else if let Some(error) = decode_upstream_sse_error(payload, event_name.as_deref()) {
+            if let Some(trace) = trace.as_mut() {
+                trace.finish("failed");
+            }
+            return Err(if error.rate_limited {
+                GatewayError::Api(DevEcoApiError::RateLimited(error.message))
+            } else {
+                GatewayError::InvalidUpstream(format!("{}: {}", error.code, error.message))
+            });
+        } else if let Err(error) =
+            openai_compat::chat::process_sse_line(&mut accumulator, trimmed.as_bytes())
+        {
             if let Some(trace) = trace.as_mut() {
                 trace.finish("failed");
             }
