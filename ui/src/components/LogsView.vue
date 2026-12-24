@@ -69,7 +69,16 @@ const activeLogsPath = computed(() =>
           class="secondary"
           @click="logs.logMode === 'runtime' ? logs.loadLogs() : logs.loadHttpTraces()"
         >
-          <RefreshCw :size="15" aria-hidden="true" />
+          <RefreshCw
+            :size="15"
+            aria-hidden="true"
+            :class="{
+              spin:
+                logs.logMode === 'runtime'
+                  ? runtimeStatus === 'loading'
+                  : httpStatus === 'loading',
+            }"
+          />
           刷新
         </button>
       </div>
@@ -90,12 +99,20 @@ const activeLogsPath = computed(() =>
 
     <div v-if="logs.logMode === 'runtime'" class="log-list">
       <div
-        v-if="runtimeStatus !== 'success' || logs.filteredLogs.length === 0"
+        v-if="logs.logs.length === 0"
         class="empty-state"
       >
         <ScrollText :size="28" aria-hidden="true" />
         <strong>{{ runtimeStatus === "loading" ? "正在加载日志…" : runtimeStatus === "error" ? "日志加载失败" : "暂无日志" }}</strong>
         <span>{{ runtimeStatus === "error" ? (logs.runtimeLogsState.error ?? "请点击刷新重试。") : runtimeStatus === "loading" ? "正在读取运行日志。" : "应用运行信息会显示在这里。" }}</span>
+      </div>
+      <div
+        v-else-if="logs.filteredLogs.length === 0"
+        class="empty-state"
+      >
+        <ListFilter :size="28" aria-hidden="true" />
+        <strong>暂无匹配日志</strong>
+        <span>请调整日志级别筛选条件。</span>
       </div>
       <template v-else>
         <div
@@ -122,7 +139,7 @@ const activeLogsPath = computed(() =>
       </div>
       <div class="http-log-list">
         <div
-          v-if="httpStatus !== 'success' || logs.httpTraces.length === 0"
+          v-if="logs.httpTraces.length === 0"
           class="empty-state"
         >
           <ScrollText :size="28" aria-hidden="true" />

@@ -7,7 +7,7 @@ import {
 import SettingsView from "./SettingsView.vue";
 
 describe("SettingsView", () => {
-  it("associates visible labels with number/checkbox and renders the custom select", () => {
+  it("associates visible labels and renders custom select and switch controls", async () => {
     const stores = createTestStores();
     stores.session.snapshot = createTestSnapshot({
       settings: {
@@ -16,17 +16,25 @@ describe("SettingsView", () => {
         launchAtLogin: true,
       },
     });
+    stores.session.settingsDraft.launchAtLogin = true;
     const wrapper = mountWithStores(SettingsView, stores);
 
     const number = wrapper.get('input[type="number"]').element as HTMLInputElement;
     const trigger = wrapper.get(".select-trigger");
     expect(trigger.attributes("aria-label")).toBe("HTTP 日志记录策略");
-    const checkbox = wrapper.get('input[type="checkbox"]').element as HTMLInputElement;
+    const launchSwitch = wrapper.get('[role="switch"]');
 
     expect(number.labels?.length).toBe(1);
     expect(number.labels?.[0].textContent).toContain("监听端口");
     expect(trigger.text()).toContain("仅异常");
-    expect(checkbox.labels?.length).toBe(1);
+    expect(launchSwitch.attributes("aria-checked")).toBe("true");
+    expect(launchSwitch.attributes("aria-labelledby")).toBe(
+      "launch-at-login-label",
+    );
+
+    await launchSwitch.trigger("click");
+    expect(stores.session.settingsDraft.launchAtLogin).toBe(false);
+    expect(launchSwitch.attributes("aria-checked")).toBe("false");
   });
 
   it("shows an inline error for an out-of-range gateway port", () => {

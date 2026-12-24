@@ -77,10 +77,22 @@ const portError = computed(() =>
           <h2><Power :size="16" />启动行为</h2>
           <p>控制应用是否随 Windows 登录自动启动。</p>
         </div>
-        <label class="switch-row">
-          <input v-model="session.settingsDraft.launchAtLogin" type="checkbox" />
-          <span><strong>登录 Windows 时自动启动</strong><small>自动启动后在托盘保持隐藏。</small></span>
-        </label>
+        <div class="switch-row">
+          <button
+            type="button"
+            class="switch"
+            role="switch"
+            :aria-checked="session.settingsDraft.launchAtLogin"
+            aria-labelledby="launch-at-login-label"
+            @click="session.settingsDraft.launchAtLogin = !session.settingsDraft.launchAtLogin"
+          >
+            <span class="switch-thumb" aria-hidden="true" />
+          </button>
+          <span id="launch-at-login-label">
+            <strong>登录 Windows 时自动启动</strong>
+            <small>自动启动后在托盘保持隐藏。</small>
+          </span>
+        </div>
       </article>
     </div>
   </section>

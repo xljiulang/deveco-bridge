@@ -129,4 +129,71 @@ describe("LogsView", () => {
     await row.trigger("click");
     expect(openTrace).toHaveBeenCalledWith("trace-1");
   });
+
+  it("keeps existing runtime rows visible while a refresh is loading", async () => {
+    const stores = createTestStores();
+    mocks.getLogs.mockResolvedValueOnce([
+      { time: "1", level: "info", message: "kept row" },
+    ]);
+    await stores.logs.loadLogs();
+    let resolveRefresh!: (entries: never[]) => void;
+    mocks.getLogs.mockImplementationOnce(
+      () =>
+        new Promise<never[]>((resolve) => {
+          resolveRefresh = resolve;
+        }),
+    );
+    const wrapper = mountWithStores(LogsView, stores);
+
+    const pending = stores.logs.loadLogs();
+    await wrapper.vm.$nextTick();
+
+    expect(wrapper.findAll(".log-row")).toHaveLength(1);
+    expect(wrapper.text()).toContain("kept row");
+    expect(wrapper.text()).not.toContain("正在加载日志");
+
+    resolveRefresh([]);
+    await pending;
+  });
+
+  it("keeps existing HTTP traces visible while a refresh is loading", async () => {
+    const stores = createTestStores();
+    stores.logs.logMode = "http";
+    mocks.listHttpTraces.mockResolvedValueOnce([
+      {
+        id: "trace-1",
+        startedAt: "2026-12-15T00:00:00",
+        method: "POST",
+        path: "/v1/chat/completions",
+        status: 200,
+        elapsedMs: 12,
+        protocol: "chat",
+        stream: true,
+        requestBytes: 10,
+        responseBytes: 20,
+        requestTruncated: false,
+        responseTruncated: false,
+        result: "completed",
+      },
+    ]);
+    await stores.logs.loadHttpTraces();
+    let resolveRefresh!: (traces: never[]) => void;
+    mocks.listHttpTraces.mockImplementationOnce(
+      () =>
+        new Promise<never[]>((resolve) => {
+          resolveRefresh = resolve;
+        }),
+    );
+    const wrapper = mountWithStores(LogsView, stores);
+
+    const pending = stores.logs.loadHttpTraces();
+    await wrapper.vm.$nextTick();
+
+    expect(wrapper.findAll(".http-log-row")).toHaveLength(1);
+    expect(wrapper.text()).toContain("/v1/chat/completions");
+    expect(wrapper.text()).not.toContain("正在加载 HTTP 记录");
+
+    resolveRefresh([]);
+    await pending;
+  });
 });
