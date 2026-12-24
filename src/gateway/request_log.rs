@@ -12,6 +12,7 @@ pub(super) struct RequestLog {
     started: Instant,
     announced: bool,
     finished: bool,
+    reason: Option<String>,
 }
 
 impl RequestLog {
@@ -24,6 +25,7 @@ impl RequestLog {
             started: Instant::now(),
             announced: false,
             finished: false,
+            reason: None,
         }
     }
 
@@ -47,6 +49,12 @@ impl RequestLog {
                 self.protocol, self.model, self.stream
             ),
         );
+    }
+
+    pub(super) fn set_failure_reason(&mut self, reason: &str) {
+        if !self.finished {
+            self.reason = Some(safe_log_value(reason));
+        }
     }
 
     pub(super) fn finish(&mut self, status: Option<u16>, result: &str) {
@@ -81,11 +89,16 @@ impl RequestLog {
             } else {
                 String::new()
             };
+            let reason = self
+                .reason
+                .as_ref()
+                .map(|reason| format!(" reason={reason}"))
+                .unwrap_or_default();
             self.logger.log(
                 "warn",
                 format!(
-                    "gateway request failed; protocol={}{}{} result={} elapsed={}ms",
-                    self.protocol, identity, status, result, elapsed_ms
+                    "gateway request failed; protocol={}{}{} result={} elapsed={}ms{}",
+                    self.protocol, identity, status, result, elapsed_ms, reason
                 ),
             );
         }
@@ -166,5 +179,26 @@ mod tests {
         assert!(messages[1].starts_with(
             "gateway request interrupted; protocol=responses model=bad_model_secret stream=false status=200 result=client_disconnected"
         ));
+    }
+
+    #[test]
+    fn appends_sanitized_failure_reason_after_elapsed() {
+        let logger = Arc::new(Logger::new(10));
+        let mut request = RequestLog::new(Arc::clone(&logger), "responses");
+        request.identify("GLM-5.3", true);
+        request.announce();
+        request.set_failure_reason("rate limit\nexceeded");
+        request.finish(Some(200), "failed");
+
+        let messages = logger
+            .recent(10)
+            .into_iter()
+            .map(|entry| entry.message)
+            .collect::<Vec<_>>();
+        assert_eq!(messages.len(), 2);
+        assert!(messages[1].starts_with(
+            "gateway request failed; protocol=responses model=GLM-5.3 stream=true status=200 result=failed elapsed="
+        ));
+        assert!(messages[1].ends_with(" reason=rate_limit_exceeded"));
     }
 }

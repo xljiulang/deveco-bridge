@@ -126,6 +126,9 @@ impl PassthroughState {
 
     fn finish_frame(&mut self) {
         if let Some(error) = self.frame_error.take() {
+            if let Some(trace) = self.trace.as_mut() {
+                trace.set_failure_reason(&error.code);
+            }
             if let Some(mut trace) = self.trace.take() {
                 trace.finish("failed");
             }
@@ -165,6 +168,9 @@ impl PassthroughState {
     }
 
     fn fail_frame(&mut self, code: &str, error_type: &str, message: String, retryable: bool) {
+        if let Some(trace) = self.trace.as_mut() {
+            trace.set_failure_reason(code);
+        }
         if let Some(mut trace) = self.trace.take() {
             trace.finish("failed");
         }
@@ -693,6 +699,7 @@ pub async fn aggregate_response(
             }
             if let Some(error) = decode_upstream_sse_error(payload, event_name.as_deref()) {
                 if let Some(trace) = trace.as_mut() {
+                    trace.set_failure_reason(&error.code);
                     trace.finish("failed");
                 }
                 return Err(if error.rate_limited {
@@ -734,6 +741,7 @@ pub async fn aggregate_response(
             // Ignore trailing non-data SSE lines.
         } else if let Some(error) = decode_upstream_sse_error(payload, event_name.as_deref()) {
             if let Some(trace) = trace.as_mut() {
+                trace.set_failure_reason(&error.code);
                 trace.finish("failed");
             }
             return Err(if error.rate_limited {
@@ -788,6 +796,12 @@ pub struct TraceCollector {
 }
 
 impl TraceCollector {
+    pub(super) fn set_failure_reason(&mut self, reason: &str) {
+        if let Some(request_log) = self.request_log.as_mut() {
+            request_log.set_failure_reason(reason);
+        }
+    }
+
     pub(super) fn append(&mut self, bytes: &[u8]) {
         self.response_total = self.response_total.saturating_add(bytes.len() as u64);
         if self.policy {

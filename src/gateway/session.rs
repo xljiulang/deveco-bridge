@@ -7,13 +7,15 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const RESPONSE_ID_LIMIT: usize = 4096;
+const IDENTITY_LIMIT: usize = 4096;
+const IDENTITY_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const STICKY_LIMIT: usize = 1024;
 const STICKY_TTL: Duration = Duration::from_secs(15 * 60);
 const HISTORY_LIMIT: usize = 1024;
 const HISTORY_TTL: Duration = Duration::from_secs(30 * 60);
 const HISTORY_SUFFIX: usize = 8;
 const MIN_OVERLAP: usize = 2;
-const ID_ALPHABET: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+static ID_SEQUENCE: Mutex<(u64, u64)> = Mutex::new((0, 0));
 
 #[derive(Clone, Debug)]
 pub(super) struct SessionIdentity {
@@ -24,15 +26,10 @@ pub(super) struct SessionIdentity {
 }
 
 impl SessionIdentity {
-    fn from_key(key: String) -> Self {
-        let session_digest = Sha256::digest(format!("session:{key}").as_bytes());
+    fn new(key: String, session_id: String) -> Self {
         let chat_digest = Sha256::digest(format!("chat:{key}").as_bytes());
-        let session_id = format!("ses_{}", encode_base62(&session_digest[..26]));
         let chat_id = encode_hex(&chat_digest[..16]);
-        let task_id = format!(
-            "msg_{}",
-            Alphanumeric.sample_string(&mut rand::thread_rng(), 26)
-        );
+        let task_id = generate_prefixed_id("msg", false);
         Self {
             key,
             session_id,
@@ -44,6 +41,11 @@ impl SessionIdentity {
 
 struct StickyEntry {
     key: String,
+    last_seen: Instant,
+}
+
+struct IdentityEntry {
+    session_id: String,
     last_seen: Instant,
 }
 
@@ -77,6 +79,7 @@ struct RegistryInner {
     response_order: VecDeque<String>,
     sticky: HashMap<String, StickyEntry>,
     histories: HashMap<String, HistoryEntry>,
+    identities: HashMap<String, IdentityEntry>,
 }
 
 #[derive(Default)]
@@ -99,7 +102,8 @@ impl SessionRegistry {
             .explicit_key(request)
             .unwrap_or_else(|| self.fallback_key(&scope, &conversation));
         self.remember_history(scope, key.clone(), &conversation);
-        SessionIdentity::from_key(key)
+        let session_id = self.session_id_for_key(&key);
+        SessionIdentity::new(key, session_id)
     }
 
     pub(super) fn remember_response(&self, response_id: &str, session: &SessionIdentity) {
@@ -254,6 +258,38 @@ impl SessionRegistry {
         }
     }
 
+    fn session_id_for_key(&self, key: &str) -> String {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        prune_identities(&mut inner);
+        if let Some(entry) = inner.identities.get_mut(key) {
+            entry.last_seen = Instant::now();
+            return entry.session_id.clone();
+        }
+        let session_id = generate_prefixed_id("ses", true);
+        inner.identities.insert(
+            key.to_string(),
+            IdentityEntry {
+                session_id: session_id.clone(),
+                last_seen: Instant::now(),
+            },
+        );
+        while inner.identities.len() > IDENTITY_LIMIT {
+            let Some(oldest) = inner
+                .identities
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_seen)
+                .map(|(key, _)| key.clone())
+            else {
+                break;
+            };
+            inner.identities.remove(&oldest);
+        }
+        session_id
+    }
+
     fn get_sticky(&self, scope: &str) -> Option<String> {
         let mut inner = self
             .inner
@@ -303,6 +339,12 @@ fn prune_histories(inner: &mut RegistryInner) {
     inner
         .histories
         .retain(|_, entry| entry.last_seen.elapsed() < HISTORY_TTL);
+}
+
+fn prune_identities(inner: &mut RegistryInner) {
+    inner
+        .identities
+        .retain(|_, entry| entry.last_seen.elapsed() < IDENTITY_TTL);
 }
 
 fn client_namespace(headers: &HeaderMap) -> String {
@@ -500,11 +542,28 @@ fn encode_hex(bytes: &[u8]) -> String {
     output
 }
 
-fn encode_base62(bytes: &[u8]) -> String {
-    bytes
-        .iter()
-        .map(|byte| ID_ALPHABET[*byte as usize % ID_ALPHABET.len()] as char)
-        .collect()
+fn generate_prefixed_id(prefix: &str, descending: bool) -> String {
+    let timestamp_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+    let sequence = {
+        let mut state = ID_SEQUENCE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.0 != timestamp_ms {
+            state.0 = timestamp_ms;
+            state.1 = 0;
+        }
+        state.1 = state.1.wrapping_add(1);
+        state.1
+    };
+    let hex = encode_id_timestamp(timestamp_ms, sequence, descending);
+    let random = Alphanumeric.sample_string(&mut rand::thread_rng(), 14);
+    format!("{prefix}_{hex}{random}")
+}
+
+fn encode_id_timestamp(timestamp_ms: u64, sequence: u64, descending: bool) -> String {
+    let value = timestamp_ms.wrapping_mul(4096).wrapping_add(sequence);
+    let encoded = if descending { !value } else { value };
+    format!("{:012x}", encoded & ((1u64 << 48) - 1))
 }
 
 #[cfg(test)]
@@ -832,15 +891,25 @@ mod tests {
     }
 
     #[test]
-    fn generates_expected_stable_identity_formats() {
-        let first = SessionIdentity::from_key("stable-key".to_string());
-        let second = SessionIdentity::from_key("stable-key".to_string());
+    fn generates_official_timestamp_identity_formats() {
+        let registry = SessionRegistry::default();
+        let client_headers = headers("codex_cli/1.2.3");
+        let request = json!({
+            "messages": [{"role":"user","content":"stable conversation"}]
+        });
+        let before = chrono::Utc::now().timestamp_millis().max(0) as u64;
+        let first = registry.resolve(&request, &client_headers, "chat");
+        let second = registry.resolve(&request, &client_headers, "chat");
+        let after = chrono::Utc::now().timestamp_millis().max(0) as u64;
         assert_eq!(first.session_id, second.session_id);
         assert_eq!(first.chat_id, second.chat_id);
         assert_ne!(first.task_id, second.task_id);
         assert!(first.session_id.starts_with("ses_"));
         assert_eq!(first.session_id.len(), 30);
-        assert!(first.session_id[4..]
+        assert!(first.session_id[4..16]
+            .chars()
+            .all(|character| character.is_ascii_hexdigit() && !character.is_ascii_uppercase()));
+        assert!(first.session_id[16..]
             .chars()
             .all(|character| character.is_ascii_alphanumeric()));
         assert_eq!(first.chat_id.len(), 32);
@@ -850,5 +919,39 @@ mod tests {
             .all(|character| character.is_ascii_hexdigit() && !character.is_ascii_uppercase()));
         assert!(first.task_id.starts_with("msg_"));
         assert_eq!(first.task_id.len(), 30);
+        assert!(first.task_id[4..16]
+            .chars()
+            .all(|character| character.is_ascii_hexdigit() && !character.is_ascii_uppercase()));
+        assert!(first.task_id[16..]
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric()));
+
+        let modulus = 1u64 << 36;
+        let session_timestamp = decode_id_timestamp(&first.session_id, true);
+        let task_timestamp = decode_id_timestamp(&first.task_id, false);
+        let before = before % modulus;
+        let after = after % modulus;
+        assert!(session_timestamp >= before && session_timestamp <= after);
+        assert!(task_timestamp >= before && task_timestamp <= after);
+    }
+
+    #[test]
+    fn same_millisecond_sequence_produces_distinct_timestamp_hex() {
+        let first = encode_id_timestamp(1_798_090_000_000, 1, true);
+        let second = encode_id_timestamp(1_798_090_000_000, 2, true);
+        let task_first = encode_id_timestamp(1_798_090_000_000, 1, false);
+        let task_second = encode_id_timestamp(1_798_090_000_000, 2, false);
+        assert_ne!(first, second);
+        assert_ne!(task_first, task_second);
+    }
+
+    fn decode_id_timestamp(value: &str, descending: bool) -> u64 {
+        let encoded = u64::from_str_radix(&value[4..16], 16).unwrap();
+        let decoded = if descending {
+            (!encoded) & ((1u64 << 48) - 1)
+        } else {
+            encoded
+        };
+        decoded >> 12
     }
 }

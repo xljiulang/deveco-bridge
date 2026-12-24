@@ -219,6 +219,7 @@ fn responses_stream(
                             decode_upstream_sse_error(payload, state.event_name.as_deref())
                         {
                             if let Some(trace) = state.trace.as_mut() {
+                                trace.set_failure_reason(&error.code);
                                 trace.finish("failed");
                             }
                             let code = if error.rate_limited {

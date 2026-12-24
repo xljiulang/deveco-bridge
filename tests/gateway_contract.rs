@@ -1120,9 +1120,11 @@ async fn responses_stream_reports_upstream_session_limit_without_json_parse_erro
     assert!(!body.contains("invalid upstream SSE JSON"), "{body}");
 
     let messages = request_log_messages(&logger);
-    assert!(messages.iter().any(|message| message.starts_with(
-        "gateway request failed; protocol=responses model=DeepSeek-V4.1-Flash-1017 stream=true status=200 result=failed elapsed="
-    )));
+    assert!(messages.iter().any(|message| {
+        message.starts_with(
+            "gateway request failed; protocol=responses model=DeepSeek-V4.1-Flash-1017 stream=true status=200 result=failed elapsed=",
+        ) && message.ends_with(" reason=rate_limit_exceeded")
+    }));
     let traces = trace_store.list(10).unwrap();
     assert_eq!(traces.len(), 1);
     assert_eq!(traces[0].result, "failed");
@@ -1160,9 +1162,10 @@ async fn non_stream_paths_return_429_for_upstream_session_limit() {
             .as_str()
             .unwrap()
             .contains("New session request rate exceeded"));
-        assert!(request_log_messages(&logger)
-            .iter()
-            .any(|message| message.contains("status=200 result=failed elapsed=")));
+        assert!(request_log_messages(&logger).iter().any(|message| {
+            message.contains("status=200 result=failed elapsed=")
+                && message.ends_with(" reason=rate_limit_exceeded")
+        }));
         gateway.stop().await;
     }
 }
@@ -1198,8 +1201,11 @@ async fn chat_stream_reports_upstream_session_limit_as_openai_error_event() {
         .unwrap()
         .contains("New session request rate exceeded"));
     assert_eq!(events.next(), Some("[DONE]"));
-    assert!(request_log_messages(&logger).iter().any(|message| message
-        .starts_with("gateway request failed; protocol=chat model=DeepSeek-V4.1-Flash-1017 stream=true status=200 result=failed elapsed=")));
+    assert!(request_log_messages(&logger).iter().any(|message| {
+        message.starts_with(
+            "gateway request failed; protocol=chat model=DeepSeek-V4.1-Flash-1017 stream=true status=200 result=failed elapsed=",
+        ) && message.ends_with(" reason=rate_limit_exceeded")
+    }));
     gateway.stop().await;
 }
 
@@ -1506,6 +1512,7 @@ async fn failed_chat_request_logs_one_terminal_failure() {
     assert!(messages[1].starts_with(
         "gateway request failed; protocol=chat model=DeepSeek-V4.1-Flash-1017 stream=false status=400 result=failed elapsed="
     ));
+    assert!(!messages[1].contains(" reason="));
     assert!(messages
         .iter()
         .all(|message| !message.contains("failed private marker")));
