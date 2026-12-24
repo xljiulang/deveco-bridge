@@ -205,7 +205,8 @@ impl HttpTraceStore {
         })
     }
 
-    fn meta_path(&self, id: &str) -> Result<PathBuf, String> {
+    pub fn meta_path(&self, id: &str) -> Result<PathBuf, String> {
+        let id = validate_id(id)?;
         Ok(self.root.join(format!("{id}.meta.json")))
     }
 }

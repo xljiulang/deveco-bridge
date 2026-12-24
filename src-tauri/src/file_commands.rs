@@ -3,6 +3,7 @@ use crate::state::DesktopState;
 use crate::tray;
 use deveco_bridge::http_trace::{HttpTraceStore, HttpTraceSummary};
 use deveco_bridge::logging::LogEntry;
+use std::path::Path;
 use std::sync::Arc;
 use tauri::{AppHandle, Manager, State};
 
@@ -33,24 +34,37 @@ pub fn open_logs_folder() -> Result<(), CommandError> {
 #[tauri::command]
 pub fn open_http_trace(id: String) -> Result<(), CommandError> {
     let store = HttpTraceStore::new(deveco_bridge::paths::logs_dir().join("http-trace"));
-    let paths = store
-        .record_paths(&id)
+    let meta = store
+        .meta_path(&id)
         .map_err(|error| CommandError::new("invalid_http_trace", error))?;
-    let files = [paths.request, paths.response]
-        .into_iter()
-        .filter(|path| path.exists())
-        .collect::<Vec<_>>();
-    if files.is_empty() {
+    if !meta.exists() {
         return Err(CommandError::new(
             "http_trace_not_found",
             "HTTP Trace 不存在",
         ));
     }
-    for file in files {
-        tauri_plugin_opener::open_path(file, None::<&str>)
-            .map_err(|error| CommandError::new("open_http_trace_failed", error.to_string()))?;
-    }
+    reveal_in_explorer(&meta)
+        .map_err(|error| CommandError::new("open_http_trace_failed", error))?;
     Ok(())
+}
+
+#[cfg(windows)]
+fn reveal_in_explorer(path: &Path) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+
+    std::process::Command::new("explorer.exe")
+        .raw_arg(format!("/select,\"{}\"", path.display()))
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(not(windows))]
+fn reveal_in_explorer(path: &Path) -> Result<(), String> {
+    let directory = path
+        .parent()
+        .ok_or_else(|| "HTTP Trace 目录不存在".to_string())?;
+    tauri_plugin_opener::open_path(directory, None::<&str>).map_err(|error| error.to_string())
 }
 
 #[tauri::command]

@@ -159,7 +159,7 @@ const activeLogsPath = computed(() =>
             :key="trace.id"
             type="button"
             class="http-log-row"
-            :aria-label="`${trace.method} ${trace.path}，状态 ${trace.status}，请求 ${formatBytes(trace.requestBytes)}，响应 ${formatBytes(trace.responseBytes)}，耗时 ${trace.elapsedMs} 毫秒，点击打开请求和响应文件`"
+            :aria-label="`${trace.method} ${trace.path}，状态 ${trace.status}，请求 ${formatBytes(trace.requestBytes)}，响应 ${formatBytes(trace.responseBytes)}，耗时 ${trace.elapsedMs} 毫秒，点击在文件夹中定位 meta.json`"
             @click="logs.openTrace(trace.id)"
           >
             <span class="http-log-main">

@@ -124,6 +124,7 @@ describe("LogsView", () => {
     const row = wrapper.get(".http-log-row");
     expect(row.attributes("aria-label")).toContain("状态 502");
     expect(row.attributes("aria-label")).toContain("耗时 123 毫秒");
+    expect(row.attributes("aria-label")).toContain("定位 meta.json");
     expect(row.get(".http-log-main small").text()).toBe("12-15 00:00:00");
 
     await row.trigger("click");

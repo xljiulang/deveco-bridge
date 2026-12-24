@@ -111,3 +111,15 @@ fn list_removes_expired_trace_files() {
     assert!(list.is_empty());
     assert!(!path.exists());
 }
+
+#[test]
+fn meta_path_returns_validated_meta_file_path() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = HttpTraceStore::new(temp.path());
+
+    assert_eq!(
+        store.meta_path("trace-1").unwrap(),
+        temp.path().join("trace-1.meta.json")
+    );
+    assert!(store.meta_path("../escape").is_err());
+}
