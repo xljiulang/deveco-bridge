@@ -816,7 +816,7 @@ dependencies = [
 
 [[package]]
 name = "deveco-bridge"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -838,7 +838,7 @@ dependencies = [
 
 [[package]]
 name = "deveco-bridge-desktop"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "chrono",
  "deveco-bridge",
