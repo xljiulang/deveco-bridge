@@ -1,3 +1,4 @@
+use super::rate_limit::{Admission, AdmissionError, AdmissionGuard};
 use super::request_log::RequestLog;
 use super::session::SessionIdentity;
 use super::state::GatewayState;
@@ -86,6 +87,8 @@ struct PassthroughState {
     frame_error: Option<UpstreamSseError>,
     pending: VecDeque<Result<bytes::Bytes, std::io::Error>>,
     _session_guard: Option<SessionReleaseGuard>,
+    rate_limit_guard: Option<AdmissionGuard>,
+    retry_after: Option<Duration>,
 }
 
 impl PassthroughState {
@@ -126,6 +129,11 @@ impl PassthroughState {
 
     fn finish_frame(&mut self) {
         if let Some(error) = self.frame_error.take() {
+            if error.rate_limited {
+                if let Some(guard) = self.rate_limit_guard.take() {
+                    guard.mark_rate_limited(self.retry_after);
+                }
+            }
             if let Some(trace) = self.trace.as_mut() {
                 trace.set_failure_reason(&error.code);
             }
@@ -199,9 +207,18 @@ impl PassthroughState {
 
 pub struct UpstreamResponse {
     response: reqwest::Response,
-    requested_model: String,
     trace: Option<TraceCollector>,
     session_guard: Option<SessionReleaseGuard>,
+    rate_limit_guard: Option<AdmissionGuard>,
+    retry_after: Option<Duration>,
+}
+
+pub(super) struct UpstreamResponseParts {
+    pub response: reqwest::Response,
+    pub trace: Option<TraceCollector>,
+    pub session_guard: Option<SessionReleaseGuard>,
+    pub rate_limit_guard: Option<AdmissionGuard>,
+    pub retry_after: Option<Duration>,
 }
 
 pub(super) struct SessionReleaseGuard {
@@ -266,12 +283,13 @@ impl Drop for SessionReleaseGuard {
 
 impl UpstreamResponse {
     pub fn passthrough(self) -> Response<Body> {
-        let UpstreamResponse {
+        let UpstreamResponseParts {
             response,
             trace,
             session_guard,
-            ..
-        } = self;
+            rate_limit_guard,
+            retry_after,
+        } = self.into_inner();
         let state = PassthroughState {
             source: Box::pin(response.bytes_stream()),
             trace,
@@ -282,6 +300,8 @@ impl UpstreamResponse {
             frame_error: None,
             pending: VecDeque::new(),
             _session_guard: session_guard,
+            rate_limit_guard,
+            retry_after,
         };
         let stream = futures_util::stream::unfold(state, |mut state| async move {
             loop {
@@ -347,20 +367,14 @@ impl UpstreamResponse {
         response
     }
 
-    pub fn into_inner(
-        self,
-    ) -> (
-        reqwest::Response,
-        String,
-        Option<TraceCollector>,
-        Option<SessionReleaseGuard>,
-    ) {
-        (
-            self.response,
-            self.requested_model,
-            self.trace,
-            self.session_guard,
-        )
+    pub fn into_inner(self) -> UpstreamResponseParts {
+        UpstreamResponseParts {
+            response: self.response,
+            trace: self.trace,
+            session_guard: self.session_guard,
+            rate_limit_guard: self.rate_limit_guard,
+            retry_after: self.retry_after,
+        }
     }
 }
 
@@ -379,14 +393,23 @@ impl GatewayState {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string();
+        let account = issued.user_name.clone();
         let session_guard = SessionReleaseGuard::new(self.clone(), session.clone(), model.clone());
         let request_body = serde_json::to_vec(request).unwrap_or_default();
         for attempt in 0..2 {
-            let response = self
-                .send_chat_with_retries(&issued.token, request, &session)
+            let (response, rate_limit_guard) = self
+                .send_chat_with_retries(
+                    &issued.token,
+                    request,
+                    &session,
+                    &account,
+                    &model,
+                    &mut request_log,
+                )
                 .await?;
             let status = response.status();
-            let retry_after = response.headers().get(header::RETRY_AFTER).cloned();
+            let retry_after_header = response.headers().get(header::RETRY_AFTER).cloned();
+            let retry_after = parse_retry_after(retry_after_header.as_ref());
             let content_type = response
                 .headers()
                 .get(header::CONTENT_TYPE)
@@ -413,14 +436,19 @@ impl GatewayState {
                 );
                 return Ok(UpstreamResponse {
                     response,
-                    requested_model: model,
                     trace: Some(trace),
                     session_guard: Some(session_guard),
+                    rate_limit_guard: Some(rate_limit_guard),
+                    retry_after,
                 });
             }
             let status_code = status.as_u16();
             let body = response.text().await.unwrap_or_default();
             let error = DevEcoApiError::from_response(status_code, &body);
+            if matches!(error, DevEcoApiError::RateLimited(_)) {
+                request_log.set_failure_reason("rate_limit_exceeded");
+                rate_limit_guard.mark_rate_limited(retry_after);
+            }
             if matches!(error, DevEcoApiError::InvalidToken) && attempt == 0 {
                 self.logger
                     .log("warn", "upstream token rejected; refreshing once");
@@ -461,7 +489,7 @@ impl GatewayState {
                 return Err(GatewayError::InvalidUpstream(
                     "上游没有返回 text/event-stream".to_string(),
                 )
-                .with_retry_after(retry_after.as_ref()));
+                .with_retry_after(retry_after_header.as_ref()));
             }
             self.logger.log(
                 "warn",
@@ -470,7 +498,7 @@ impl GatewayState {
                     status_code, content_type
                 ),
             );
-            return Err(GatewayError::Api(error).with_retry_after(retry_after.as_ref()));
+            return Err(GatewayError::Api(error).with_retry_after(retry_after_header.as_ref()));
         }
         request_log.finish(None, "failed");
         Err(GatewayError::Api(DevEcoApiError::InvalidToken))
@@ -481,10 +509,24 @@ impl GatewayState {
         token: &str,
         request: &Value,
         session: &SessionIdentity,
-    ) -> Result<reqwest::Response, GatewayError> {
+        account: &str,
+        model: &str,
+        request_log: &mut RequestLog,
+    ) -> Result<(reqwest::Response, AdmissionGuard), GatewayError> {
         let mut retry_index = 0usize;
         let mut transport_retry_used = false;
         for attempt in 1..=UPSTREAM_MAX_ATTEMPTS {
+            let Admission { mut guard, waited } =
+                match self.rate_limits.acquire(account, model).await {
+                    Ok(admission) => admission,
+                    Err(error) => {
+                        request_log.record_queue_wait(error.waited());
+                        request_log.set_failure_reason("rate_limit_exceeded");
+                        return Err(admission_error(error));
+                    }
+                };
+            request_log.record_queue_wait(waited);
+            guard.mark_dispatched();
             match self.send_chat_once(token, request, session).await {
                 Ok(response) => {
                     if is_retryable_upstream_status(response.status())
@@ -501,13 +543,15 @@ impl GatewayState {
                             ),
                         );
                         drop(response);
+                        drop(guard);
                         tokio::time::sleep(delay).await;
                         continue;
                     }
-                    return Ok(response);
+                    return Ok((response, guard));
                 }
                 Err(error) => {
                     let detail = error.to_string();
+                    drop(guard);
                     if !transport_retry_used && attempt < UPSTREAM_MAX_ATTEMPTS {
                         transport_retry_used = true;
                         let delay = upstream_retry_delay(retry_index);
@@ -553,11 +597,19 @@ impl GatewayState {
         upstream: UpstreamResponse,
         requested_model: &str,
     ) -> Result<Value, GatewayError> {
-        let (response, _, trace, _session_guard) = upstream.into_inner();
+        let UpstreamResponseParts {
+            response,
+            trace,
+            session_guard: _session_guard,
+            rate_limit_guard,
+            retry_after,
+        } = upstream.into_inner();
         aggregate_response(
             response,
             requested_model.to_string(),
             trace,
+            rate_limit_guard,
+            retry_after,
             self.non_stream_timeout,
         )
         .await
@@ -630,10 +682,30 @@ struct TraceContext<'a> {
     request_headers: &'a BTreeMap<String, String>,
 }
 
+fn admission_error(error: AdmissionError) -> GatewayError {
+    let seconds = retry_after_seconds(error.retry_after());
+    let header = HeaderValue::from_str(&seconds.to_string()).ok();
+    GatewayError::Api(DevEcoApiError::RateLimited(error.message().to_string()))
+        .with_retry_after(header.as_ref())
+}
+
+fn parse_retry_after(value: Option<&HeaderValue>) -> Option<Duration> {
+    let seconds = value?.to_str().ok()?.trim().parse::<u64>().ok()?;
+    Some(Duration::from_secs(seconds))
+}
+
+fn retry_after_seconds(duration: Duration) -> u64 {
+    let millis = duration.as_millis();
+    let seconds = millis.saturating_add(999) / 1000;
+    u64::try_from(seconds).unwrap_or(u64::MAX).max(1)
+}
+
 pub async fn aggregate_response(
     response: reqwest::Response,
     requested_model: String,
     mut trace: Option<TraceCollector>,
+    mut rate_limit_guard: Option<AdmissionGuard>,
+    retry_after: Option<Duration>,
     timeout: Duration,
 ) -> Result<Value, GatewayError> {
     let mut chunks = response.bytes_stream();
@@ -698,6 +770,11 @@ pub async fn aggregate_response(
                 continue;
             }
             if let Some(error) = decode_upstream_sse_error(payload, event_name.as_deref()) {
+                if error.rate_limited {
+                    if let Some(guard) = rate_limit_guard.take() {
+                        guard.mark_rate_limited(retry_after);
+                    }
+                }
                 if let Some(trace) = trace.as_mut() {
                     trace.set_failure_reason(&error.code);
                     trace.finish("failed");
@@ -740,6 +817,11 @@ pub async fn aggregate_response(
         if payload.is_empty() {
             // Ignore trailing non-data SSE lines.
         } else if let Some(error) = decode_upstream_sse_error(payload, event_name.as_deref()) {
+            if error.rate_limited {
+                if let Some(guard) = rate_limit_guard.take() {
+                    guard.mark_rate_limited(retry_after);
+                }
+            }
             if let Some(trace) = trace.as_mut() {
                 trace.set_failure_reason(&error.code);
                 trace.finish("failed");
@@ -1040,6 +1122,19 @@ mod tests {
         assert_eq!(
             snapshot.get("user-agent").unwrap(),
             "deepseek-harness/0.2.2"
+        );
+    }
+
+    #[test]
+    fn parses_numeric_retry_after_seconds() {
+        let value = HeaderValue::from_static("7");
+        assert_eq!(
+            parse_retry_after(Some(&value)),
+            Some(Duration::from_secs(7))
+        );
+        assert_eq!(
+            parse_retry_after(Some(&HeaderValue::from_static("not-a-number"))),
+            None
         );
     }
 }

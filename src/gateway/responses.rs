@@ -4,7 +4,7 @@ use super::router::{
 };
 use super::session::{SessionIdentity, SessionRegistry};
 use super::state::GatewayState;
-use super::upstream::{decode_upstream_sse_error, header_map_to_btree};
+use super::upstream::{decode_upstream_sse_error, header_map_to_btree, UpstreamResponseParts};
 use super::GatewayError;
 use axum::body::{Body, Bytes};
 use axum::http::{header, HeaderValue, Response};
@@ -18,6 +18,7 @@ use serde_json::Value;
 use std::collections::VecDeque;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
 
 const MAX_STREAM_BYTES: usize = 64 * 1024 * 1024;
 
@@ -134,6 +135,8 @@ struct StreamState {
     trace: Option<super::upstream::TraceCollector>,
     event_name: Option<String>,
     _session_guard: Option<super::upstream::SessionReleaseGuard>,
+    rate_limit_guard: Option<super::rate_limit::AdmissionGuard>,
+    retry_after: Option<Duration>,
 }
 
 fn responses_stream(
@@ -143,7 +146,13 @@ fn responses_stream(
     session: SessionIdentity,
     sessions: Arc<SessionRegistry>,
 ) -> Response<Body> {
-    let (response, _, trace, session_guard) = upstream.into_inner();
+    let UpstreamResponseParts {
+        response,
+        trace,
+        session_guard,
+        rate_limit_guard,
+        retry_after,
+    } = upstream.into_inner();
     let response_id = format!(
         "resp_{}_{}",
         chrono::Utc::now().timestamp_millis(),
@@ -162,6 +171,8 @@ fn responses_stream(
         trace,
         event_name: None,
         _session_guard: session_guard,
+        rate_limit_guard,
+        retry_after,
     };
     let stream = futures_util::stream::unfold(state, |mut state| async move {
         loop {
@@ -218,6 +229,11 @@ fn responses_stream(
                         if let Some(error) =
                             decode_upstream_sse_error(payload, state.event_name.as_deref())
                         {
+                            if error.rate_limited {
+                                if let Some(guard) = state.rate_limit_guard.take() {
+                                    guard.mark_rate_limited(state.retry_after);
+                                }
+                            }
                             if let Some(trace) = state.trace.as_mut() {
                                 trace.set_failure_reason(&error.code);
                                 trace.finish("failed");

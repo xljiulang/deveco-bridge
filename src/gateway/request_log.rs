@@ -1,5 +1,6 @@
 use crate::logging::Logger;
 use std::sync::Arc;
+use std::time::Duration;
 use std::time::Instant;
 
 const MAX_MODEL_LENGTH: usize = 80;
@@ -55,6 +56,22 @@ impl RequestLog {
         if !self.finished {
             self.reason = Some(safe_log_value(reason));
         }
+    }
+
+    pub(super) fn record_queue_wait(&self, waited: Duration) {
+        if !self.announced || waited < Duration::from_millis(1) {
+            return;
+        }
+        self.logger.log(
+            "info",
+            format!(
+                "gateway request queued; protocol={} model={} stream={} waited={}ms",
+                self.protocol,
+                self.model,
+                self.stream,
+                waited.as_millis()
+            ),
+        );
     }
 
     pub(super) fn finish(&mut self, status: Option<u16>, result: &str) {

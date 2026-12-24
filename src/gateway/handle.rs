@@ -1,3 +1,4 @@
+use super::rate_limit::RateLimitQueue;
 use super::router::router;
 use super::session::SessionRegistry;
 use super::state::GatewayState;
@@ -17,6 +18,7 @@ use tokio::task::JoinHandle;
 pub struct GatewayConfig {
     pub port: u16,
     pub non_stream_timeout: Duration,
+    pub rate_limit: super::RateLimitPolicy,
 }
 
 impl Default for GatewayConfig {
@@ -24,6 +26,7 @@ impl Default for GatewayConfig {
         Self {
             port: crate::settings::DEFAULT_LOCAL_PORT,
             non_stream_timeout: Duration::from_secs(120),
+            rate_limit: super::RateLimitPolicy::default(),
         }
     }
 }
@@ -74,6 +77,7 @@ impl GatewayHandle {
             .port();
         let catalog = Arc::new(tokio::sync::RwLock::new(catalog));
         let trace_policy = Arc::new(AtomicU8::new(encode_trace_policy(trace_filter)));
+        let rate_limits = Arc::new(RateLimitQueue::new(config.rate_limit));
         let state = GatewayState {
             account,
             client,
@@ -82,6 +86,7 @@ impl GatewayHandle {
             trace_store,
             trace_policy: Arc::clone(&trace_policy),
             non_stream_timeout: config.non_stream_timeout,
+            rate_limits,
             sessions: Arc::new(SessionRegistry::default()),
         };
         let app = router(state);

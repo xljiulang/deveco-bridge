@@ -1,6 +1,6 @@
 use deveco_bridge::account::{AccountService, AccountState, AccountStore, LoginResult};
 use deveco_bridge::deveco_api::{DevEcoClient, ModelCatalog};
-use deveco_bridge::gateway::{GatewayConfig, GatewayHandle};
+use deveco_bridge::gateway::{GatewayConfig, GatewayHandle, RateLimitPolicy};
 use deveco_bridge::http_trace::HttpTraceStore;
 use deveco_bridge::logging::Logger;
 use deveco_bridge::settings::HttpLogFilter;
@@ -159,6 +159,381 @@ async fn start_gateway_with_logger() -> (MockServer, GatewayHandle, String, Arc<
     .unwrap();
     let base = format!("http://127.0.0.1:{}/v1", gateway.port());
     (upstream, gateway, base, logger)
+}
+
+async fn start_gateway_with_rate_limit(
+    rate_limit: RateLimitPolicy,
+) -> (MockServer, GatewayHandle, String, Arc<Logger>) {
+    let upstream = MockServer::start().await;
+    let temp = tempfile::tempdir().unwrap();
+    let accounts = Arc::new(AccountService::with_store(AccountStore::new(
+        temp.path().join("accounts.bin"),
+    )));
+    accounts
+        .complete_login(LoginResult {
+            user_id: "u-1".to_string(),
+            user_name: "alice".to_string(),
+            access_token: "upstream-access".to_string(),
+            refresh_token: "upstream-refresh".to_string(),
+            jwt_token: "header.payload.signature".to_string(),
+            expires_at: i64::MAX,
+            is_real_name: true,
+        })
+        .unwrap();
+    let logger = Arc::new(Logger::new(50));
+    let gateway = GatewayHandle::start(
+        accounts,
+        DevEcoClient::with_base_url(upstream.uri()),
+        ModelCatalog::fallback(),
+        GatewayConfig {
+            port: 0,
+            rate_limit,
+            ..GatewayConfig::default()
+        },
+        Arc::clone(&logger),
+    )
+    .await
+    .unwrap();
+    let base = format!("http://127.0.0.1:{}/v1", gateway.port());
+    (upstream, gateway, base, logger)
+}
+
+async fn post_chat(base: &str, stream: bool) -> reqwest::Response {
+    reqwest::Client::new()
+        .post(format!("{base}/chat/completions"))
+        .json(&json!({
+            "model": "DeepSeek-V4.1-Flash-1017",
+            "stream": stream,
+            "messages": [{"role":"user","content":"Say OK"}]
+        }))
+        .send()
+        .await
+        .unwrap()
+}
+
+async fn post_responses(base: &str, stream: bool) -> reqwest::Response {
+    reqwest::Client::new()
+        .post(format!("{base}/responses"))
+        .json(&json!({
+            "model": "DeepSeek-V4.1-Flash-1017",
+            "stream": stream,
+            "input": "Say OK"
+        }))
+        .send()
+        .await
+        .unwrap()
+}
+
+fn short_cooldown_policy() -> RateLimitPolicy {
+    RateLimitPolicy {
+        capacity: 1,
+        window: std::time::Duration::from_secs(30),
+        cooldown: std::time::Duration::from_millis(250),
+        max_wait: std::time::Duration::from_secs(2),
+        max_queued: 2,
+    }
+}
+
+async fn assert_cooldown_after_rate_limit(base: &str, upstream: &MockServer) {
+    let started = std::time::Instant::now();
+    let second = post_chat(base, false).await;
+    assert_eq!(second.status(), 200);
+    let _ = second.text().await.unwrap();
+    assert!(
+        started.elapsed() >= std::time::Duration::from_millis(200),
+        "request did not wait through the upstream rate-limit cooldown"
+    );
+    assert_eq!(chat_post_count(upstream).await, 2);
+}
+
+#[tokio::test]
+async fn upstream_http_429_releases_slot_and_applies_cooldown() {
+    let (upstream, gateway, base, _logger) =
+        start_gateway_with_rate_limit(short_cooldown_policy()).await;
+    Mock::given(method("POST"))
+        .and(path("/sse/codeGenie/maas/v2/chat/completions"))
+        .respond_with(ResponseTemplate::new(429).set_body_json(json!({
+            "errorMsg": "rate limit exceeded"
+        })))
+        .up_to_n_times(1)
+        .mount(&upstream)
+        .await;
+    mount_upstream_sse(&upstream, sse_text()).await;
+
+    let first = post_chat(&base, false).await;
+    assert_eq!(first.status(), 429);
+    let _ = first.text().await.unwrap();
+    assert_cooldown_after_rate_limit(&base, &upstream).await;
+    gateway.stop().await;
+}
+
+#[tokio::test]
+async fn rate_limit_counts_each_internal_retry_attempt() {
+    let (upstream, gateway, base, _logger) = start_gateway_with_rate_limit(RateLimitPolicy {
+        capacity: 1,
+        window: std::time::Duration::from_millis(700),
+        cooldown: std::time::Duration::from_millis(100),
+        max_wait: std::time::Duration::from_secs(2),
+        max_queued: 1,
+    })
+    .await;
+    Mock::given(method("POST"))
+        .and(path("/sse/codeGenie/maas/v2/chat/completions"))
+        .respond_with(ResponseTemplate::new(502).set_body_json(json!({
+            "errorMsg": "temporary gateway failure"
+        })))
+        .up_to_n_times(1)
+        .mount(&upstream)
+        .await;
+    mount_upstream_sse(&upstream, sse_text()).await;
+
+    let started = std::time::Instant::now();
+    let response = post_chat(&base, true).await;
+    assert_eq!(response.status(), 200);
+    let _ = response.text().await.unwrap();
+    assert!(
+        started.elapsed() >= std::time::Duration::from_millis(650),
+        "retry bypassed the per-attempt rate-limit reservation"
+    );
+    assert_eq!(chat_post_count(&upstream).await, 2);
+    gateway.stop().await;
+}
+
+#[tokio::test]
+async fn canceled_queued_request_releases_its_queue_slot_without_reaching_upstream() {
+    let (upstream, gateway, base, _logger) = start_gateway_with_rate_limit(RateLimitPolicy {
+        capacity: 1,
+        window: std::time::Duration::from_millis(400),
+        cooldown: std::time::Duration::from_millis(100),
+        max_wait: std::time::Duration::from_secs(2),
+        max_queued: 1,
+    })
+    .await;
+    mount_upstream_sse(&upstream, sse_text()).await;
+
+    let first = post_chat(&base, false).await;
+    assert_eq!(first.status(), 200);
+    let _ = first.text().await.unwrap();
+
+    let queued_base = base.clone();
+    let queued = tokio::spawn(async move {
+        let response = post_chat(&queued_base, false).await;
+        let _ = response.text().await;
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert_eq!(chat_post_count(&upstream).await, 1);
+    queued.abort();
+    let _ = queued.await;
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+    let third = post_chat(&base, false).await;
+    assert_eq!(third.status(), 200);
+    let _ = third.text().await.unwrap();
+    assert_eq!(chat_post_count(&upstream).await, 2);
+    gateway.stop().await;
+}
+
+#[tokio::test]
+async fn chat_stream_sse_rate_limit_releases_slot_and_applies_cooldown() {
+    let (upstream, gateway, base, _logger) =
+        start_gateway_with_rate_limit(short_cooldown_policy()).await;
+    Mock::given(method("POST"))
+        .and(path("/sse/codeGenie/maas/v2/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            sse_upstream_session_limit().into_bytes(),
+            "text/event-stream",
+        ))
+        .up_to_n_times(1)
+        .mount(&upstream)
+        .await;
+    mount_upstream_sse(&upstream, sse_text()).await;
+
+    let first = post_chat(&base, true).await;
+    assert_eq!(first.status(), 200);
+    let first_body = first.text().await.unwrap();
+    assert!(first_body.contains("rate_limit_exceeded"));
+    assert_cooldown_after_rate_limit(&base, &upstream).await;
+    gateway.stop().await;
+}
+
+#[tokio::test]
+async fn responses_stream_sse_rate_limit_releases_slot_and_applies_cooldown() {
+    let (upstream, gateway, base, _logger) =
+        start_gateway_with_rate_limit(short_cooldown_policy()).await;
+    Mock::given(method("POST"))
+        .and(path("/sse/codeGenie/maas/v2/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            sse_upstream_session_limit().into_bytes(),
+            "text/event-stream",
+        ))
+        .up_to_n_times(1)
+        .mount(&upstream)
+        .await;
+    mount_upstream_sse(&upstream, sse_text()).await;
+
+    let first = post_responses(&base, true).await;
+    assert_eq!(first.status(), 200);
+    let first_body = first.text().await.unwrap();
+    assert!(first_body.contains("rate_limit_exceeded"));
+    assert_cooldown_after_rate_limit(&base, &upstream).await;
+    gateway.stop().await;
+}
+
+#[tokio::test]
+async fn non_stream_sse_rate_limit_releases_slot_and_applies_cooldown() {
+    let (upstream, gateway, base, _logger) =
+        start_gateway_with_rate_limit(short_cooldown_policy()).await;
+    Mock::given(method("POST"))
+        .and(path("/sse/codeGenie/maas/v2/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            sse_upstream_session_limit().into_bytes(),
+            "text/event-stream",
+        ))
+        .up_to_n_times(1)
+        .mount(&upstream)
+        .await;
+    mount_upstream_sse(&upstream, sse_text()).await;
+
+    let first = post_chat(&base, false).await;
+    assert_eq!(first.status(), 429);
+    let first_body = first.text().await.unwrap();
+    assert!(first_body.contains("rate_limit_exceeded"));
+    assert_cooldown_after_rate_limit(&base, &upstream).await;
+    gateway.stop().await;
+}
+
+#[tokio::test]
+async fn non_stream_responses_sse_rate_limit_releases_slot_and_applies_cooldown() {
+    let (upstream, gateway, base, _logger) =
+        start_gateway_with_rate_limit(short_cooldown_policy()).await;
+    Mock::given(method("POST"))
+        .and(path("/sse/codeGenie/maas/v2/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            sse_upstream_session_limit().into_bytes(),
+            "text/event-stream",
+        ))
+        .up_to_n_times(1)
+        .mount(&upstream)
+        .await;
+    mount_upstream_sse(&upstream, sse_text()).await;
+
+    let first = post_responses(&base, false).await;
+    assert_eq!(first.status(), 429);
+    let first_body = first.text().await.unwrap();
+    assert!(first_body.contains("rate_limit_exceeded"));
+    assert_cooldown_after_rate_limit(&base, &upstream).await;
+    gateway.stop().await;
+}
+
+#[tokio::test]
+async fn rate_limit_queues_request_until_window_releases() {
+    let (upstream, gateway, base, _logger) = start_gateway_with_rate_limit(RateLimitPolicy {
+        capacity: 1,
+        window: std::time::Duration::from_secs(1),
+        cooldown: std::time::Duration::from_millis(100),
+        max_wait: std::time::Duration::from_secs(2),
+        max_queued: 2,
+    })
+    .await;
+    mount_upstream_sse(&upstream, sse_text()).await;
+    let client = reqwest::Client::new();
+
+    let first = client
+        .post(format!("{base}/chat/completions"))
+        .json(&json!({
+            "model": "DeepSeek-V4.1-Flash-1017",
+            "stream": false,
+            "session_id": "rate-limit-session-a",
+            "messages": [{"role":"user","content":"first"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(first.status(), 200);
+    let _ = first.text().await.unwrap();
+
+    let second_base = base.clone();
+    let second = tokio::spawn(async move {
+        reqwest::Client::new()
+            .post(format!("{second_base}/chat/completions"))
+            .json(&json!({
+                "model": "DeepSeek-V4.1-Flash-1017",
+                "stream": false,
+                "session_id": "rate-limit-session-b",
+                "messages": [{"role":"user","content":"second"}]
+            }))
+            .send()
+            .await
+            .unwrap()
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert_eq!(chat_post_count(&upstream).await, 1);
+    let second = second.await.unwrap();
+    assert_eq!(second.status(), 200);
+    let _ = second.text().await.unwrap();
+    assert_eq!(chat_post_count(&upstream).await, 2);
+    gateway.stop().await;
+}
+
+#[tokio::test]
+async fn rate_limit_queue_timeout_returns_429_without_calling_upstream() {
+    let (upstream, gateway, base, logger) = start_gateway_with_rate_limit(RateLimitPolicy {
+        capacity: 1,
+        window: std::time::Duration::from_secs(10),
+        cooldown: std::time::Duration::from_secs(1),
+        max_wait: std::time::Duration::from_millis(150),
+        max_queued: 1,
+    })
+    .await;
+    mount_upstream_sse(&upstream, sse_text()).await;
+    let client = reqwest::Client::new();
+
+    let first = client
+        .post(format!("{base}/chat/completions"))
+        .json(&json!({
+            "model": "DeepSeek-V4.1-Flash-1017",
+            "stream": false,
+            "messages": [{"role":"user","content":"first"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(first.status(), 200);
+    let _ = first.text().await.unwrap();
+
+    let second = client
+        .post(format!("{base}/chat/completions"))
+        .json(&json!({
+            "model": "DeepSeek-V4.1-Flash-1017",
+            "stream": false,
+            "messages": [{"role":"user","content":"second"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(second.status(), 429);
+    let retry_after = second
+        .headers()
+        .get("retry-after")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok())
+        .expect("queue timeout should include Retry-After");
+    assert!(retry_after >= 1);
+    let body: Value = second.json().await.unwrap();
+    assert_eq!(body["error"]["code"], "rate_limit_exceeded");
+    assert_eq!(body["error"]["retryable"], true);
+    assert_eq!(chat_post_count(&upstream).await, 1);
+
+    let messages = request_log_messages(&logger);
+    assert!(messages.iter().any(|message| {
+        message.starts_with("gateway request queued; protocol=chat model=DeepSeek-V4.1-Flash-1017")
+            && message.contains("waited=")
+    }));
+    assert!(messages.iter().any(|message| {
+        message.starts_with("gateway request failed; protocol=chat")
+            && message.ends_with(" reason=rate_limit_exceeded")
+    }));
+    gateway.stop().await;
 }
 
 fn request_log_messages(logger: &Logger) -> Vec<String> {

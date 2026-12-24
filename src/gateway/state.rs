@@ -1,3 +1,4 @@
+use super::rate_limit::RateLimitQueue;
 use super::session::SessionRegistry;
 use super::GatewayError;
 use crate::account::{refresh_access_token, AccountService, IssuedAccessToken};
@@ -18,6 +19,7 @@ pub struct GatewayState {
     pub(super) trace_store: HttpTraceStore,
     pub(super) trace_policy: Arc<AtomicU8>,
     pub(super) non_stream_timeout: Duration,
+    pub(super) rate_limits: Arc<RateLimitQueue>,
     pub(super) sessions: Arc<SessionRegistry>,
 }
 
